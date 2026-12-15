@@ -1,20 +1,12 @@
 #!/usr/bin/env node
 /**
- * SQL 体检 / 关系补全（本地静态规则，不联网、不消耗积分）
+ * SQL 体检 / 关系核验（本地静态规则，不联网、不消耗积分）
  *
  *   node sql-audit.mjs --file schema.sql                    体检报告
  *   node sql-audit.mjs --file schema.sql --json             机器可读
  *   node sql-audit.mjs --file schema.sql --emit-dsl er.dsl  生成概念 E-R DSL 骨架
  *
- * 设计前提：渲染引擎只认两种关系 —— 显式 FOREIGN KEY，以及「xxx_id 且 base 能对上表名」。
- * 其余业务关联（字段根本没建、命名错位、多态外键、自引用树、字典枚举）
- * 引擎一律看不见，所以必须在出图前由本脚本指出来，交给调用方补进概念 DSL。
- *
- * 报告分四类，对应四种处理方式（详见 references/sql-to-erd.md）：
- *   T1 可推断 —— 引擎自动出图，不用管
- *   T2 可救   —— 改名或手写联系，字段在但命名不合规
- *   T3 结构缺失 —— 业务上必然有联系，但库里连字段都没有，只能靠业务理解补
- *   T4 不该画 —— 字典/框架/日志表，明确排除，避免凭空加实体
+ * 只把显式外键写入联系清单，字段命名与业务提示另列待核实项。
  */
 import fs from "node:fs";
 
@@ -90,15 +82,23 @@ function parseTables(sql) {
     const fields = [];
     const tablePk = new Set();
     const tableFk = [];
+    const uniqueKeys = [];
 
     for (const definition of splitTopLevel(statement.slice(open + 1, close))) {
       const pk = definition.match(/^(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*\(([^)]+)\)/i);
       if (pk) { pk[1].split(",").forEach((col) => tablePk.add(cleanIdentifier(col))); continue; }
-      const fk = definition.match(/^(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s+REFERENCES\s+([^\s(]+)/i);
-      if (fk) {
-        tableFk.push({ column: cleanIdentifier(fk[1].split(",")[0]), target: cleanIdentifier(fk[2]), explicit: true });
+      const unique = definition.match(/^(?:CONSTRAINT\s+\S+\s+)?UNIQUE(?:\s+(?:KEY|INDEX))?(?:\s+[^ (]+)?\s*\(([^)]+)\)/i);
+      if (unique) {
+        uniqueKeys.push(unique[1].split(",").map(cleanIdentifier));
         continue;
       }
+      const fk = definition.match(/^(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s+REFERENCES\s+([^\s(]+)/i);
+      if (fk) {
+        const columns = fk[1].split(",").map(cleanIdentifier);
+        tableFk.push({ columns, column: columns[0], target: cleanIdentifier(fk[2]), explicit: true });
+        continue;
+      }
+      if (/^(?:CONSTRAINT|KEY|INDEX|CHECK|FULLTEXT|SPATIAL)\b/i.test(definition)) continue;
       const head = definition.match(/^("(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)\s+([\s\S]+)$/);
       if (!head) continue;
       const fieldName = cleanIdentifier(head[1]);
@@ -106,30 +106,34 @@ function parseTables(sql) {
       const type = (rest.match(/^([A-Za-z]+(?:\s+[A-Za-z]+)?(?:\s*\([^)]*\))?)/)?.[1] || "TEXT").replace(/\s+/g, " ").toUpperCase();
       const rawComment = rest.match(/\bCOMMENT\s+'((?:[^']|'')*)'/i)?.[1] || "";
       const label = stripJunk(rawComment);
-      const inlineRef = rest.match(/\bREFERENCES\s+([^\s(]+)/i);
-      if (inlineRef) tableFk.push({ column: fieldName, target: cleanIdentifier(inlineRef[1]), explicit: true });
+      const constraints = rest.replace(/'(?:[^']|'')*'/g, "");
+      const inlineRef = constraints.match(/\bREFERENCES\s+([^\s(]+)/i);
+      if (inlineRef) tableFk.push({ columns: [fieldName], column: fieldName, target: cleanIdentifier(inlineRef[1]), explicit: true });
       fields.push({
         name: fieldName,
         label,
         rawComment,
         junk: /\b(?:Search\d*|show\d+|photoShow|nameShow)\b/i.test(rawComment),
         type,
-        primaryKey: /\bPRIMARY\s+KEY\b/i.test(rest),
+        primaryKey: /\bPRIMARY\s+KEY\b/i.test(constraints),
         nullable: !/\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(rest),
-        unique: /\bUNIQUE\b/i.test(rest),
+        unique: /\bUNIQUE\b/i.test(constraints),
         autoIncrement: /\bAUTO_INCREMENT\b/i.test(rest),
         defaultNull: /\bDEFAULT\s+NULL\b/i.test(rest),
       });
     }
     for (const field of fields) if (tablePk.has(field.name)) field.primaryKey = true;
-    tables.push({ name, label: comment, hasComment: Boolean(comment), fields, explicitFk: tableFk });
+    const primary = fields.filter(field=>field.primaryKey).map(field=>field.name);
+    if (primary.length) uniqueKeys.push(primary);
+    for (const field of fields) if (field.unique) uniqueKeys.push([field.name]);
+    tables.push({ name, label: comment, hasComment: Boolean(comment), fields, explicitFk: tableFk, uniqueKeys });
   }
   return tables;
 }
 
 /* ─────────────────────────── 规则 ─────────────────────────── */
 
-const SYSTEM_TABLE = /^(config|configuration|dictionary|dict|sys_?dict|token|session|sys_?config|sys_?log|operation_?log|admin_?log|login_?log|.*_log|qrtz_\w+|flyway_\w+|schema_version|migrations?)$/i;
+const SYSTEM_TABLE = /^(config|dictionary|token)$/i;
 const USER_TABLE = /^(users?|yonghu|admin|administrator|member|staff|employee|student|teacher|sys_?user)$/i;
 const AUDIT_HINT = /(shenhe|audit|approv|examine|verify|check_?record|apply|shenqing)/i;
 const ACTOR_HINT = /(shenhe_?user|shenhe_?ren|audit_?user|auditor|check_?user|operator_?id|handler_?id|admin_?id|reply_?user|reply_?id|create_?by|author_?id|publisher_?id|fabu_?user)/i;
@@ -182,7 +186,7 @@ function relationshipLabel(childLabel, parentLabel, columnLabel, siblingLabels =
 function nameRelations(relations, labelOf, columnLabelOf) {
   const raw = relations.map((rel) => {
     const childLabel = labelOf.get(rel.from.toLowerCase()) || rel.from;
-    const parentLabel = labelOf.get(rel.to) || rel.to;
+    const parentLabel = labelOf.get(rel.to.toLowerCase()) || rel.to;
     const siblings = relations.filter((item) => item.from === rel.from && item.column !== rel.column).map((item) => columnLabelOf(item));
     const action = relationshipLabel(childLabel, parentLabel, columnLabelOf(rel), siblings);
     return { rel, childLabel, parentLabel, action, name: action };
@@ -217,29 +221,33 @@ function audit(sql) {
   const issues = [];
   const add = (severity, tier, code, where, message, fix) => issues.push({ severity, tier, code, where, message, fix });
 
-  /* ---- 1. 关系清单：显式 FK + 命名推断 ---- */
-  const relations = [];
+  const relations = [], review = [];
+  const declared = new Set();
   for (const table of allTables) {
     for (const fk of table.explicitFk) {
-      relations.push({ from: table.name, to: fk.target.toLowerCase(), column: fk.column, explicit: true });
-    }
-  }
-  const declared = new Set(relations.map((rel) => `${rel.from}.${rel.column}`));
-  for (const table of allTables) {
-    for (const field of table.fields) {
-      if (declared.has(`${table.name}.${field.name}`)) continue;
-      const target = resolveTarget(field.name, names);
-      if (target) relations.push({ from: table.name, to: target, column: field.name, explicit: false });
+      const columns = new Set(fk.columns.map(name=>name.toLowerCase()));
+      const unique = table.uniqueKeys.some(key=>key.length && key.every(c=>columns.has(c.toLowerCase())));
+      relations.push({from:table.name, to:fk.target.toLowerCase(), column:fk.column,
+        columns:fk.columns, explicit:true, cardinality:unique?"1:1":"1:n"});
+      for (const name of fk.columns) declared.add(`${table.name}.${name}`.toLowerCase());
+      if (!names.has(fk.target.toLowerCase())) add("high","T2","MISSING_FK_TABLE",table.name+"."+fk.column,
+        "外键目标 "+fk.target+" 不在本次建表输入中。","请核对目标表所属 schema 和输入范围。");
     }
   }
 
   /* ---- 2. T2：字段在、但引擎认不出目标表 ---- */
   for (const table of allTables) {
     for (const field of table.fields) {
-      if (declared.has(`${table.name}.${field.name}`)) continue;
+      if (declared.has(`${table.name}.${field.name}`.toLowerCase())) continue;
       const base = baseOf(field.name);
       if (!base) continue;
-      if (resolveTarget(field.name, names)) continue;
+      const candidate = resolveTarget(field.name, names);
+      if (candidate) {
+        review.push({from:table.name,to:candidate,column:field.name,explicit:false});
+        add("medium","T2","REL_UNCONFIRMED",table.name+"."+field.name,
+          "仅按名称匹配到 "+candidate+"，未声明外键。","保留原始属性，核实业务依据后再决定是否添加概念联系。");
+        continue;
+      }
       if (/^(super|parent|pid|father)$/.test(base)) {
         add("medium", "T2", "REL_SELF_TREE", `${table.name}.${field.name}`,
           `自引用树字段（${field.label || field.name}），引擎按「有对应表名」推断会漏掉`,
@@ -249,12 +257,12 @@ function audit(sql) {
       if (ROLE_SUFFIX.test(base)) {
         add("medium", "T2", "REL_ROLE_NAMED", `${table.name}.${field.name}`,
           `角色型外键（${base}）—— 按字面匹配找不到同名表，但业务上通常指向用户表或本表自身`,
-          `改名成 <真实表名>_id（如 operator_id → yonghu_id），或在概念 DSL 里手写这条联系并注明角色`);
+          `请核实角色身份与联表条件。有业务证据后再写概念联系并注明角色。`);
         continue;
       }
       add("high", "T2", "REL_UNRESOLVED", `${table.name}.${field.name}`,
         `字段长得像外键（base = "${base}"），但没有名为 ${base} / ${base}s 的表，引擎不会画这条联系`,
-        `若确实指向某张表：把字段改名为 <表名>_id，或直接在概念 DSL 里手写这条联系`);
+        `保留属性。若已核实关联，记录证据并在概念 DSL 明示基数与角色。`);
     }
   }
 
@@ -270,7 +278,7 @@ function audit(sql) {
     for (const field of table.fields) {
       const lower = field.name.toLowerCase();
       if (lower.startsWith(`${own}_`)) continue;
-      if (declared.has(`${table.name}.${field.name}`)) continue;
+      if (declared.has(`${table.name}.${field.name}`.toLowerCase())) continue;
       if (resolveTarget(field.name, names)) continue;
       const prefix = allTables
         .map((item) => item.name.toLowerCase())
@@ -301,12 +309,12 @@ function audit(sql) {
       `确认每个字段都有 COMMENT；缺注释的会退化成物理字段名，评委看不懂`);
   }
 
-  /* ---- 5. T4：系统/框架表 ---- */
+  /* ---- 5. T4：概念图默认排除范围 ---- */
   const systemTables = allTables.filter((table) => SYSTEM_TABLE.test(table.name));
   if (systemTables.length) {
     add("info", "T4", "SYSTEM_TABLE", systemTables.map((table) => table.name).join("、"),
-      `${systemTables.length} 张框架表会在概念 E-R 图中被自动排除（config / dictionary / token / 日志类）`,
-      `不用处理。若论文需要说明，单独一段文字交代即可，不要画进概念图`);
+      `${systemTables.length} 张框架表会在概念 E-R 图中被自动排除（config / dictionary / token）`,
+      `若这些表承载实际业务，请在分图块语法中明确列出实体和联系。`);
   }
 
   /* ---- 6. T3：结构缺失 —— 业务上必然有联系，但字段都没有 ---- */
@@ -316,23 +324,23 @@ function audit(sql) {
 
     if (AUDIT_HINT.test(table.name) && userFks.length === 1 && !table.fields.some((field) => ACTOR_HINT.test(field.name))) {
       add("high", "T3", "MISSING_AUDITOR", table.name,
-        `「${label}」只有一个用户外键（${userFks[0].column}），没有审核人字段 —— ` +
+        `「${label}」识别到一个显式用户外键（${userFks[0].column}），没有审核人字段 —— ` +
         `除非这张表只有申请人没有审核人，否则「谁审的」这条联系在库里根本不存在`,
-        `补 ${table.name}_shenhe_user_id 或 admin_id；概念图里该表与用户之间应是两条联系（申请 / 审核）`);
+        `核实申请与审核分别由谁执行。只在业务证据明确后补写概念联系。`);
     }
 
     if (CONTENT_HINT.test(table.name) || table.fields.some((field) => CONTENT_HINT.test(field.name))) {
       if (!userFks.length) {
         add("medium", "T3", "MISSING_AUTHOR", table.name,
-          `「${label}」有正文内容，但没有任何用户外键 —— 缺「发布者」联系`,
-          `若内容由管理员发布，概念图按「管理员 1:n ${label}」补一条；若前台用户可发，需补 ${table.name === "news" ? "admin" : "yonghu"}_id 字段`);
+          `「${label}」有正文内容，但未识别到发布者的显式外键`,
+          `请核对内容来源、发布角色及基数，确认后再添加业务联系。`);
       }
     }
 
     if (table.fields.some((field) => /^reply_/i.test(field.name)) && userFks.length < 2) {
       add("medium", "T3", "MISSING_REPLIER", table.name,
-        `「${label}」有 reply_* 字段（回复内容/时间），但只有一个用户外键 —— 「谁回复的」没有落库`,
-        `补 reply_user_id 或 admin_id；概念图里与用户之间应是「留言」「回复」两条联系`);
+        `「${label}」有 reply_* 字段（回复内容/时间），请核实回复人是否在其他表记录`,
+        `核对回复者的身份、字段与基数。存在不同业务关系时分别记录。`);
     }
 
     if (!table.fields.some((field) => ACTOR_HINT.test(field.name)) && /_number$|_count$/.test(table.fields.map((field) => field.name).join("|"))) {
@@ -345,7 +353,7 @@ function audit(sql) {
   for (const table of business) {
     const fks = relations.filter((rel) => rel.from === table.name);
     if (fks.length !== 2) continue;
-    const rest = table.fields.filter((field) => !field.primaryKey && !fks.some((rel) => rel.column === field.name));
+    const rest = table.fields.filter((field) => !field.primaryKey && !fks.some((rel) => rel.columns.includes(field.name)));
     // 正文类字段最多允许 1 个（充当「联系属性」，如申请凭据）。
     // 出现 2 个以上正文 / 回复字段，说明这张表有自己的生命周期（留言 + 回复），是实体不是桥。
     const texts = rest.filter((field) => /(_text|_content)$/i.test(field.name));
@@ -383,7 +391,7 @@ function audit(sql) {
   }
 
   /* ---- 9. 同名异义（只查会导致「属性名撞车」或「角色混淆」的字段）---- */
-  const relationColumns = new Set(relations.map((rel) => `${rel.from}.${rel.column}`));
+  const relationColumns = new Set(relations.flatMap(rel => rel.columns.map(name => rel.from + "." + name)));
   const labelByName = new Map();
   for (const table of allTables) {
     for (const field of table.fields) {
@@ -416,12 +424,12 @@ function audit(sql) {
   for (const table of allTables) {
     if (!table.fields.some((field) => field.primaryKey)) {
       add("high", "T2", "NO_PRIMARY_KEY", table.name,
-        `没有主键 —— 实体无法唯一标识，1:n 联系会退化成 m:n`,
-        `补自增主键；概念图里该实体的「主键」属性只能标成普通属性，不符合规范`);
+        `没有识别到显式主键，需核实实体标识`,
+        `检查候选键、唯一约束和业务编号，核实后再标注。`);
     }
     if (SYSTEM_TABLE.test(table.name)) continue;
     for (const field of table.fields) {
-      if (field.primaryKey || field.unique) continue;
+      if (field.primaryKey || field.unique || table.uniqueKeys.some(key=>key.length===1 && key[0]===field.name)) continue;
       const looksKey = BUSINESS_KEY.test(field.name) || /(账户|用户名|手机号|身份证|邮箱|编号|学号|工号)/.test(field.label);
       if (!looksKey) continue;
       add("medium", "T2", "NO_UNIQUE_KEY", `${table.name}.${field.name}`,
@@ -442,7 +450,7 @@ function audit(sql) {
   if (junkTotal) {
     add("low", "T2", "COMMENT_JUNK", `${junkTotal} 个字段`,
       `COMMENT 里混着代码生成器标记（Search111 / show1 / photoShow）`,
-      `引擎会自动剥离，不影响出图；但反过来说明这套表是生成器产出而非手工设计，论文里别声称"自主设计"`);
+      `逐项核对清洗后的显示名与业务含义。`);
   }
   if (noTableComment.length === 1) {
     add("medium", "T2", "NO_TABLE_COMMENT", noTableComment[0],
@@ -475,8 +483,8 @@ function audit(sql) {
 
   if (allTables.every((table) => !table.explicitFk.length)) {
     add("info", "T1", "NO_EXPLICIT_FK", `${allTables.length} 张表`,
-      `整个脚本没有一条 FOREIGN KEY 约束 —— 关系全部依赖 xxx_id 命名推断`,
-      `能推断出来的照常出图；推断不出的看下面 T2/T3 条目。论文里可以说明「物理层未建约束，逻辑层按业务补全」`);
+      `建表定义未识别到显式外键。`,
+      `保留候选字段属性，独立核对迁移文件和业务资料。`);
   }
 
   /* ---- 12. 富文本泄漏 ---- */
@@ -504,7 +512,7 @@ function audit(sql) {
       `若两处语义相同可保留；语义不同请拆成「XX${name}」（如 领养审核 / 认领审核）。菱形是定宽的，限定词尽量压到 2 字`);
   }
 
-  return { tables: allTables, business, relations, issues, junctions };
+  return { tables: allTables, business, relations, review, issues, junctions };
 }
 
 const cap = (name) => `T_${String(name).replace(/[^\w-]/g, "_")}`;
@@ -517,7 +525,7 @@ const SEVERITY_LABEL = { high: "【高】", medium: "【中】", low: "【低】
 function printReport(result, sqlPath) {
   const { tables, business, relations, issues } = result;
   const explicit = relations.filter((rel) => rel.explicit).length;
-  const inferred = relations.filter((rel) => !rel.explicit).length;
+  const inferred = result.review.length;
   const excluded = tables.length - business.length;
   const businessNames = new Set(business.map((table) => table.name.toLowerCase()));
   const labelOf = new Map(tables.map((table) => [table.name.toLowerCase(), table.label || table.name]));
@@ -527,19 +535,19 @@ function printReport(result, sqlPath) {
   const named = new Map(nameRelations(relations, labelOf, columnLabel).map((item) => [item.rel, item.name]));
 
   console.log(`SQL 体检 · ${sqlPath}`);
-  console.log(`${tables.length} 张表 / 显式外键 ${explicit} 条 / 命名推断 ${inferred} 条 / 概念图排除 ${excluded} 张`);
-  console.log(`能画进概念 E-R 图的联系：${drawn.length} 条\n`);
+  console.log(`${tables.length} 张表 / 显式外键 ${explicit} 条 / 命名待核实 ${inferred} 条 / 概念图排除 ${excluded} 张`);
+  console.log(`在当前概念图范围内的显式联系：${drawn.length} 条\n`);
 
-  console.log("关系清单（引擎能画出来的）");
+  console.log("已声明外键清单");
   for (const rel of relations) {
     const inGraph = businessNames.has(rel.from.toLowerCase()) && businessNames.has(rel.to);
-    const mark = inGraph ? (rel.explicit ? "FK" : "≈ ") : "× ";
+    const mark = inGraph ? "FK" : "× ";
     const name = named.get(rel);
-    const suffix = inGraph ? `1:n   联系名「${name}」` : "涉及系统表，概念图自动排除";
+    const suffix = inGraph ? `${rel.cardinality}   联系名「${name}」` : "不在当前概念图范围内";
     console.log(`  ${mark} ${`${rel.from}.${rel.column}`.padEnd(46)} → ${rel.to.padEnd(22)} ${suffix}`);
   }
   console.log("");
-  if (!relations.length) console.log("  （没有识别到任何关系 —— 表之间可能完全独立，或字段命名无法推断）\n");
+  if (!relations.length) console.log("  （未识别到显式外键，请核实待确认项）\n");
 
   const groups = new Map();
   for (const issue of issues.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])) {
@@ -547,7 +555,7 @@ function printReport(result, sqlPath) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(issue);
   }
-  const TIER_LABEL = { T1: "可推断", T2: "可救·改命名", T3: "结构缺失·工程师必须补", T4: "不该画" };
+  const TIER_LABEL = { T1: "建模依据", T2: "字段待核实", T3: "业务待核实", T4: "概念图范围" };
   for (const [key, list] of groups) {
     const [severity, tier] = key.split("|");
     console.log(`${SEVERITY_LABEL[severity]} ${tier} ${TIER_LABEL[tier]}`);
@@ -570,21 +578,26 @@ function emitDsl(result, outPath, title) {
   const usable = relations.filter((rel) => businessNames.has(rel.from.toLowerCase()) && businessNames.has(rel.to.toLowerCase()));
   const labelOf = new Map(tables.map((table) => [table.name.toLowerCase(), table.label || table.name]));
   const lines = [`title: ${title}`, ""];
+  const ids = new Set();
+  const alias = new Map(business.map(table => {
+    const stem=cap(table.name);
+    let id=stem;
+    for(let i=2;ids.has(id);i++) id=stem+"_"+i;
+    ids.add(id);
+    return [table.name.toLowerCase(),id];
+  }));
 
   for (const table of business) {
-    const fks = new Set(usable.filter((rel) => rel.from === table.name).map((rel) => rel.column));
-    const pk = table.fields.find((field) => field.primaryKey);
-    const pkName = pk ? (pk.label === "主键" || !pk.label ? "编号" : pk.label) : null;
-    lines.push(`entity ${table.label || table.name} as ${cap(table.name)} {`);
-    if (pkName) lines.push(`  key ${pkName}`);
-    const used = new Set([pkName]);
+    const fks = new Set(usable.filter(rel => rel.from === table.name).flatMap(rel => rel.columns.map(c=>c.toLowerCase())));
+    lines.push(`entity ${table.label || table.name} as ${alias.get(table.name.toLowerCase())} {`);
+    const used = new Set();
     for (const field of table.fields) {
-      if (field.primaryKey || fks.has(field.name)) continue;
+      if (fks.has(field.name.toLowerCase()) && !field.primaryKey) continue;
       let name = field.label || field.name;
       if (!name) continue;
       while (used.has(name)) name = `${name}(${field.name})`;
       used.add(name);
-      lines.push(`  attribute ${name}`);
+      lines.push(`  ${field.primaryKey ? "key" : "attribute"} ${name}`);
     }
     lines.push("}");
   }
@@ -593,18 +606,18 @@ function emitDsl(result, outPath, title) {
   const columnLabel = (rel) => tables.find((table) => table.name === rel.from)?.fields.find((field) => field.name === rel.column)?.label || rel.column;
   const named = nameRelations(usable, labelOf, columnLabel);
   named.forEach((item, index) => {
-    lines.push(`relationship ${item.name} as R${index + 1} between ${cap(item.rel.to)}, ${cap(item.rel.from)} cardinality 1:n`);
+    lines.push(`relationship ${item.name} as R${index + 1} between ${alias.get(item.rel.to.toLowerCase())}, ${alias.get(item.rel.from.toLowerCase())} cardinality ${item.rel.cardinality}`);
   });
 
   // 注释块只放「关系层面」的待确认项。类型宽度、时间字段重复、明文存储这些属于 DDL 质量问题，
   // 与画图无关，塞进来只会让调用方以为要改 29 处才能出图。
   const RELATION_CODES = new Set([
-    "NAME_PREFIX_MISMATCH", "REL_UNRESOLVED", "REL_SELF_TREE", "SAME_NAME_DIFF_MEANING",
+    "REL_UNCONFIRMED", "MISSING_FK_TABLE", "REL_ROLE_NAMED", "NAME_PREFIX_MISMATCH", "REL_UNRESOLVED", "REL_SELF_TREE", "SAME_NAME_DIFF_MEANING",
     "MISSING_AUDITOR", "MISSING_AUTHOR", "MISSING_REPLIER", "M2M_JUNCTION", "ISOMORPHIC_TABLE",
   ]);
   const pending = result.issues.filter((issue) => RELATION_CODES.has(issue.code));
   if (pending.length) {
-    lines.push("", "# ── 以下联系引擎推断不出来，需按业务确认后手工补写（改完删掉本段注释）");
+    lines.push("", "# ── 以下事项待核实，已有证据的联系再补写");
     for (const issue of pending) {
       lines.push(`# [${issue.code}] ${issue.where} — ${issue.message}`);
     }
@@ -642,7 +655,7 @@ try {
   const sql = fs.readFileSync(file, "utf8");
   const result = audit(sql);
   if (flag("json")) {
-    console.log(JSON.stringify({ tables: result.tables.length, relations: result.relations, issues: result.issues }, null, 2));
+    console.log(JSON.stringify({ tables: result.tables.length, relations: result.relations, review: result.review, issues: result.issues }, null, 2));
   } else {
     printReport(result, file);
   }

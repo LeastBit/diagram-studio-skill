@@ -1,230 +1,87 @@
-# API 参考（SE Diagram Studio v1）
+# SE Diagram Studio 接口参考
 
-- **Base URL**：由 `DIAGRAM_STUDIO_BASE` 提供（示例 `https://你的服务地址`）；地址随部署变化，不要在代码里写死
-- **协议**：HTTPS，JSON 请求体
-- **在线文档**：`<Base URL>/api-docs`
-- **能力自述（机器可读）**：`GET /api/v1/capabilities` —— 返回 13 种图型的 `kind`、名称、标准、一句话语法、完整示例。写 DSL 前先取一次，可whereas 保证语法与线上版本一致。
+## 能力、提示词与免积分检查
 
----
+服务地址取自 `DIAGRAM_STUDIO_BASE`，也可传 `--base`。线上帮助页为 `/api-docs`。这些查询和检查无需 API Key。
 
-## 1. 鉴权
-
-| 项 | 说明 |
+| 请求 | 用途 |
 | --- | --- |
-| 请求头 | `Authorization: Bearer sk-xxxxxxxx` |
-| 密钥来源 | 登录网页 → 「API Key」页（`/dashboard/keys`）创建，形如 `sk-` + 64 位十六进制，**只在创建时显示一次** |
-| 权限 | 密钥归属某个账号；生成结果会写入该账号的图表库 |
-| 未带密钥 | 生产环境返回 `401` |
-| 无效密钥 | `401 API Key 无效`；同一 IP 每分钟超过 30 次无效尝试会被 `429` |
+| `GET /api/health` | 查询服务健康状态 |
+| `GET /api/v1/capabilities` | 获取 `version`、`formats`、`batchFormats`、`endpoints` 和 `kinds` |
+| `POST /api/v1/validate` | 检查一张 DSL 的语法、模型和适用的成图规则，返回 JSON |
 
-密钥只应存在环境变量里（`DIAGRAM_STUDIO_API_KEY`），不要写进代码或提交到仓库。
+图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
 
----
+```powershell
+node scripts/ds.mjs prompt usecase | Set-Clipboard
+```
 
-## 2. 计费、并发与限流
-
-| 项 | 数值 | 说明 |
-| --- | --- | --- |
-| 计费 | **1 积分 / 张** | batch 按张数计（10 张 = 10 积分）；管理员账号调用不扣积分 |
-| 余额不足 | `402 积分不足，请充值` | 新注册赠 66 积分 |
-| 用户并发 | 普通 **50** / 管理员 **500** | 同一个 Key 同时进行的渲染请求数，超出 `429` |
-| 网关限流 | **120 次/分钟/IP**（突发 30） | 由 Nginx 执行，覆盖整个 `/api/`；多张图优先用 batch |
-| 请求体上限 | 2 MB | DSL 本身另有 100,000 字符上限 |
-| 渲染缓存 | 相同 `kind + source + page + dpi` 10 分钟内直接复用 | 重复调用仍计费，但响应快很多 |
-
----
-
-## 3. 渲染接口
-
-### POST /api/v1/render/svg
-
-返回 `image/svg+xml` 文本（矢量，可直接嵌论文或再编辑）。
-
-### POST /api/v1/render/vsdx
-
-请求体、鉴权和计费与单张 SVG 相同。成功响应为可编辑的 Visio 绘图二进制，Content-Type 为 `application/vnd.ms-visio.drawing`。按二进制保存为 `.vsdx`。批量请求传 `format: "vsdx"`，将每个成功项的 `base64` 解码为一个单页文件。
-
-### POST /api/v1/render/png
-
-返回 `image/png` 二进制，`dpi` 取 `300`（默认）或 `600`。
-
-### POST /api/v1/render
-
-与 `/render/svg` 等价，保留兼容；新代码用 `/render/svg`。
-
-**请求体（三者相同）**
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `kind` | string | 是 | 图型标识，见下方「图型清单」 |
-| `source` | string | 是 | DSL 伪代码，≤ 100,000 字符 |
-| `page` | object | 否 | 页面设置，可只传需要覆盖的字段，见下表 |
-| `dpi` | `300` \| `600` | 否 | 仅 PNG 生效，默认 300 |
-
-**page 字段（全部可选，默认 A4 竖版）**
-
-| 字段 | 取值 | 默认 | 说明 |
-| --- | --- | --- | --- |
-| `orientation` | `portrait` \| `landscape` | 自动 | 不传时按图形宽高比自动选（宽 > 高 1.12 倍则横版） |
-| `margin` | 0–40 | `20` | 页边距 mm |
-| `fontFamily` | string | 宋体栈 | 论文用 `SimSun, 'Songti SC', serif` |
-| `fontSize` | 8–36 | `14` | 正文字号 px |
-| `fit` | `page` \| `width` \| `content` | `page` | 适配方式 |
-| `caption` | string ≤300 | 取 `title` | 图题 |
-| `showPage` | boolean | `true` | 是否画 A4 页面边框 |
-| `theme` | `mono` \| `color` | `mono` | 黑白（论文）/ 彩色（答辩 PPT） |
-
-> `format` 字段固定为 `A4`，一般不用传；传了必须是 `"A4"`。
-
-**响应头**
-
-| 头 | 说明 |
-| --- | --- |
-| `Content-Type` | `image/svg+xml; charset=utf-8` 或 `image/png` |
-| `X-Diagram-Errors` | 规范校验**错误条数**，`0` 表示完全符合标准画法；>0 说明图能画出来但画法不规范（如用例没有参与者、活动图 fork 没有 join） |
-| `Cache-Control` | `no-store` |
+预检请求使用单图输入。单次最多 600 行、100,000 个字符。服务端按来源 IP 每分钟最多检查 60 次，网关还可能有独立限流。
 
 ```bash
-curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/svg" \
+curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/validate" \
+  -H "Content-Type: application/json" \
+  -d '{"kind":"flowchart","source":"start S: 开始\nend E: 结束\nS -> E"}'
+```
+
+- 检查 HTTP 状态和 JSON 两层。HTTP 200 也可能包含 `valid:false`。常规结果有 `status`（`clear`、`review`、`blocked`）、`errors`、`warnings` 和 `issues[]`。成功解析后另有节点数 `nodes`、连线数 `edges`。
+- 按 `issues[].line`、`nodeId`、`edgeId`、`code`、`message` 定位错误。语法错误可能仅有行号和说明。参数错误返回 400，超行数返回 413，过频返回 429。行号从 1 开始，批量项索引从 0 开始。
+- `check` 只用免积分接口。预检返回 404、405 或 501 时，该命令会说明旧版本不支持并以非零状态退出。`render`、`paper`、`batch` 和 `ucv` 碰到这些状态，会明确提示并继续使用原渲染接口，正常计费。出现其他网络错误或限流时停止提交，修复或稍后重试。缺少 `prompt` 的服务会使用返回的语法和示例拼出提示词。
+- `blocked` 时修订原始 DSL 后重试。`review` 时复核具体位置。`clear` 时仍需检查导出图的字形、关系和阅读顺序。对 600 行以上的大图，先按实际业务范围核对输入，避免为通过预检直接截断。
+
+## 单图渲染
+
+以下请求以 JSON 发送，生产环境传 `Authorization: Bearer <API Key>`。密钥由用户在 `/dashboard/keys` 创建，推荐通过 `DIAGRAM_STUDIO_API_KEY` 传递。密钥仅在创建时完整显示一次。
+
+| POST 路径 | 成功响应 |
+| --- | --- |
+| `/api/v1/render/svg` | SVG 文本，`image/svg+xml` |
+| `/api/v1/render` | 同上，旧版兼容入口 |
+| `/api/v1/render/png` | PNG 二进制，`image/png` |
+| `/api/v1/render/vsdx` | 可编辑 Visio 二进制，`application/vnd.ms-visio.drawing` |
+
+请求必须含 `kind` 与 `source`。可选 `page`、`dpi`（PNG 300 或 600）、`svgText`（SVG 默认为 `editable`，可选 `outline`）。SVG、PNG 和 VSDX 共用成图布局。
+
+| page 字段 | 取值与作用 |
+| --- | --- |
+| `format`、`orientation` | `A4`；`portrait` 或 `landscape`，省略方向时按内容自动选择 |
+| `margin`、`fit` | 0–40 毫米；`page`、`width` 或 `content` |
+| `fontFamily`、`fontSize` | 默认 `SimSun, serif` 和 16 px，范围 8–36 px |
+| `caption`、`showPage` | 工程元数据和页面显示，论文紧凑导出由下游另排图注 |
+| `theme` | 默认 `mono`，另有 `color` |
+
+```bash
+curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/vsdx" \
   -H "Authorization: Bearer $DIAGRAM_STUDIO_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"kind":"flowchart","source":"start S: 开始\nprocess P: 处理\nend E: 结束\nS -> P -> E"}' \
-  -o flowchart.svg
+  -d '{"kind":"flowchart","source":"start S: 开始\nprocess A: 登记\nend E: 结束\nS -> A -> E"}' \
+  -o flow.vsdx
 ```
 
----
+查看 `X-Diagram-Errors`、`X-Diagram-Warnings` 和 `X-Diagram-Review`。旧服务可能只返回错误数。成图前的标准检查与实际视觉验收均需完成。
 
-## 4. 批量接口
+## 批量渲染
 
-### POST /api/v1/render/batch
+`POST /api/v1/render/batch` 接收 `{format,items}`，每批 1–10 项。`format` 为 `svg`、`png`、`vsdx` 或 `json`，每个 item 沿用单图输入。若各 PNG 需要 600 DPI，逐项设置 `dpi:600`。返回 `count`、`succeeded` 和 `results[]`。成功项包含 `index`、`kind`、`ok`、`model`、`page`、`issues`、`quality`、`mime`。SVG 取 `svg`，PNG 与 VSDX 解码 `base64`。失败项查看 `message`。
 
-一次 1–10 张，**只算一次网关限流**，最适合「一份文档配多张图」。
+CLI 在提交前逐个预检，任一项有错误时不提交该批。服务执行中若部分失败，保留其余成功结果并报告失败索引。直接调用 `format:"json"` 的批量接口仍按张计费。只做预检时选 `/validate`。
 
-| 字段 | 取值 | 说明 |
-| --- | --- | --- |
-| `format` | `svg` \| `png` \| `vsdx` \| `json` | `svg`/`png`/`vsdx` 返回成品；`json` 只返回模型与校验结果（用于检查，不返回图形） |
-| `dpi` | `300` \| `600` | PNG 生效 |
-| `items` | `RenderRequest[]` | 1–10 个，字段同渲染接口（`kind` + `source` + 可选 `page`） |
+## 专用视图
 
-**响应**
+- `POST /api/v1/flowchart/views` 需要密钥，输入 `source`、可选 `page`、`format`（`svg` 或 `vsdx`）和 `svgText`。返回单张连续流程 `figures[0]` 和 `issues`。CLI 的 `paper --format png` 使用单图 PNG 入口。
+- `POST /api/v1/usecase/views` 输入角色 DSL（最多 20,000 字符）。默认各角色仅声明显式业务目标，斜直线无箭头。用户明确提供关系时保留 `include` 和 `extend`。角色视图从直接关联用例出发，保留显式依赖，并补入以这些目标为基础且未由其他角色直接承担的扩展用例。每位有直接关联的参与者对应一个 `views[]` 项，`ucv --with-overview` 另存 `overview`。核对 `shared`、`orphans`、`layoutHint` 及未关联角色。
+- `POST /api/v1/er/views` 输入建表 SQL、实体清单或[分图块语法](sql-to-erd.md)。无属性总图支持最多 64 个实体。SQL 只用显式外键建联系，唯一外键对应至多一条子记录。仅由名称匹配的字段保留为属性，待核实项见 `conflicts`。响应含 `entities`、`relationships`、`partials`、`global`、`globalPages`、`globalFullPages` 和 `layoutHint`。多页时逐页核对关系与基数。通用 `chen-er` 参与语法和 `er/views` 块语法不可混用。
 
-```json
-{
-  "format": "svg",
-  "count": 2,
-  "succeeded": 2,
-  "results": [
-    { "index": 0, "ok": true, "kind": "flowchart", "svg": "<svg …>", "issues": [], "model": {…}, "page": {…} },
-    { "index": 1, "ok": false, "kind": "dfd", "message": "第 3 行：DFD 语句格式不正确。" }
-  ]
-}
-```
+E-R 和用例视图入口无需密钥。两者传 `{source,format,dpi}`，可选 `svgText`。各视图对象均有 `svg`，PNG 另有 `pngBase64`，VSDX 另有 `vsdxBase64` 和 `mime`。论文流程视图的 VSDX 也使用 `vsdxBase64`。
 
-单张失败不影响其它张（`ok: false` + `message`）。`format: "json"` 时结果里没有 `svg`/`base64`，但有完整 `issues` 数组 —— 这是**查规范问题最省额度**的方式（仍然按张计费 1 积分，但不出图）。
+## 计费、留存与排错
 
----
+单图、论文流程与批量生成按张计费，普通用户每张 1 积分，管理员不扣积分。命中缓存的重复渲染仍计费。渲染与批量生成结果会保存到密钥所属账号的图表库，普通用户保留期以工作台的 `expiresAt` 为准。交付时及时保存本地文件。预检和视图请求也会向所选服务发送输入，处理敏感材料前核对服务地址和数据范围。
 
-## 5. E-R 视图接口（分图 + 总图）
-
-### POST /api/v1/er/views
-
-一次生成「每张表一张分 E-R 图 + 总 E-R 图（不含属性 / 含属性，多表自动分页）」，输入可以是概念 E-R DSL，也可以直接粘 `CREATE TABLE` 语句。
-
-| 字段 | 取值 | 说明 |
-| --- | --- | --- |
-| `source` | string | 概念 E-R DSL 或 SQL DDL |
-| `format` | `json` \| `svg` \| `png` \| `vsdx` | 默认 `json` |
-| `dpi` | `300` \| `600` | PNG 生效 |
-
-**响应（json）**：`title`、`conflicts`（视图集成冲突）、`entities`、`relationships`、`partials[]`（分 E-R 图）、`global`（总图·不含属性）、`globalPages[]`、`globalFullPages[]`（总图·含属性，每页最多 6 实体）、`layoutHint`、`rules`。
-
-每个视图对象含 `id / title / mode / page / issues / model / svg`，`format=png` 时另带 `pngBase64`。
-
-> 该接口当前不走 API Key 计费（网页 ER Studio 也用它），仍受网关 120 次/分钟限流。批量做 E-R 图时优先用它，比手写 `chen-er` DSL 更规范。
-
----
-
-## 5.1 用例视图接口（按角色拆图）
-
-### POST /api/v1/usecase/views
-
-输入一段用例图 DSL，**按参与者拆成多张独立用例图**：一张图只画一个角色、他直接关联的用例，
-以及沿 include/extend 单向带出的公共用例。这是用例图的默认出图方式（`render --kind usecase` 的合并图只适合角色 ≤ 2）。
-
-**返回张数**：`views.length` = 有「角色 → 用例」关联的参与者数（每个参与者 1 张）；`overview` 另计 1 张。
-即 `3 个角色` → 3 张；`3 个角色 + 总览` → 4 张。只声明 `actor`、没有任何关联用例的角色不出图，只在 `layoutHint` 里提示。
-
-| 字段 | 取值 | 说明 |
-| --- | --- | --- |
-| `source` | string | 用例图 DSL（`actor` / `usecase` / `->` / `..>`），≤ 20,000 字符 |
-| `format` | `json` \| `svg` \| `png` \| `vsdx` | 默认 `json`（每张图都带 `svg`） |
-| `dpi` | `300` \| `600` | PNG 生效 |
-
-**响应（json）**：
-
-| 字段 | 含义 |
+| 状态 | 排查方式 |
 | --- | --- |
-| `actorCount` | 参与者总数 |
-| `viewCount` | 角色图张数（= `views.length`，每个参与者 1 张） |
-| `views[]` | 每个参与者一条：`id / actorId / actorLabel / title / usecases[] / page / issues / model / svg` |
-| `overview` | 全部角色画在一张图上的对照图（另计 1 张） |
-| `shared[]` | 被多个角色共用、会在多张图里重复出现的用例（`{ id, label, actors[] }`） |
-| `orphans[]` | 既无角色使用、也未被 include/extend 引用的用例 —— 通常意味着模型漏了关联 |
-| `layoutHint` | 拆图说明、未出图角色与待核实项 |
-| `rules` | 拆图原则与记法规范 |
-
-`usecases[]` 里每条带 `role`：`primary`（该角色直接使用）或 `linked`（由 include/extend 带入）。
-
-> 与 `/er/views` 一样，该接口不走 API Key 计费（网页端也用），仍受网关限流。
-> 拆分在服务端完成，DSL 不需要改。
-
----
-
-## 6. 图型清单
-
-| kind | 名称 | 标准 |
-| --- | --- | --- |
-| `flowchart` | 程序流程图 | GB/T 1526-1989 / ISO 5807:1985 |
-| `usecase` | UML 用例图 | OMG UML 2.5.1 §18 |
-| `functional` | 功能结构图 | 层次化功能分解 |
-| `sequence` | UML 时序图 | OMG UML 2.5.1 §17 |
-| `class` | UML 类图 | OMG UML 2.5.1 §11 |
-| `dfd` | 数据流图 | Yourdon/DeMarco、Gane/Sarson |
-| `architecture` | 系统架构图 | 分层架构 / C4 风格 |
-| `component` | UML 构件图 | OMG UML 2.5.1 §12 |
-| `chen-er` | 概念 E-R 图（Chen） | Chen 1976 /《数据库系统概论》 |
-| `erd` | 数据库 ERD | Crow's Foot |
-| `swimlane` | 泳道图 | UML Activity Partition / BPMN |
-| `activity` | UML 活动图 | OMG UML 2.5.1 §15 |
-| `deployment` | UML 部署图 | OMG UML 2.5.1 §19 |
-
----
-
-## 7. 错误码
-
-| 状态码 | 含义 | 处理 |
-| --- | --- | --- |
-| `400` | DSL 语法错误 / 字段校验失败 | 读 `message` 里的行号，改 DSL 重试（**不重试同样的请求**） |
-| `401` | 缺少或无效 API Key | 检查 `Authorization` 头与环境变量 |
-| `402` | 积分不足 | 让账号管理员充值 |
-| `403` | 无权限 | 密钥所属账号不是管理员，却调用了管理接口 |
-| `404` | 资源不存在 | 图表/项目 ID 错误 |
-| `429` | 并发超限或网关限流 | 退避 5–10 秒重试；批量改用 batch |
-| `500` | 渲染引擎异常 | 记录请求体，稍后重试一次；持续失败则反馈 |
-
-错误响应统一为 JSON：`{"message": "…"}`。
-
----
-
-## 8. 结果留存
-
-通过渲染接口生成的图会同步写入密钥所属账号的图表库（网页「我的图表」可见，可继续编辑）：
-
-| 账号类型 | 保留期 |
-| --- | --- |
-| 普通用户 | 最后一次保存后 **2 小时**自动删除（`expiresAt` 字段给出具体时间） |
-| 管理员 | 永久 |
-
-同一 DSL 在 30 分钟内只保留一条记录，不会无限堆积。**本地一定要自己存一份产物**，不要指望服务端当图床。
-
-分 E-R 图、用例视图和论文流程视图传 `format: "vsdx"`，每个视图对象（流程图为 `figures[]`）都有 `vsdxBase64` 和 `mime`。PNG 继续使用原有的 `pngBase64` 字段。
+| 400 或 `valid:false` | 用 `check` 查看语法、字段或关系错误，块语法查专用接口 |
+| 401 / 402 / 403 | 核实密钥、积分或账号权限 |
+| 404 / 405 / 501 | 用 `doctor` 和 `kinds` 查看部署版本和路由 |
+| 413 / 429 | 检查输入大小、并发和限流，避免反复提交计费请求 |
+| 500 / 网络中断 | 检查服务状态和已生成记录，确认是否已计费后重试 |

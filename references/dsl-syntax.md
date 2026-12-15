@@ -1,6 +1,6 @@
-# DSL 伪代码语法手册（13 种图型）
+# DSL 伪代码语法手册
 
-面向「把自然语言需求翻译成 DSL」的场景。每种图型都是**逐行文本**，一行一条语句，顺序无关（连线可以写在声明之前？**不可以** —— 被引用的标识符必须先声明，否则报 `引用了未声明的标识符`）。
+先使用 `node scripts/ds.mjs kinds` 确认当前服务的图型，再用 `syntax <kind>` 或 `prompt <kind>` 查看实时输入规则。以下是常用语法举例。先声明后引用。
 
 ---
 
@@ -11,7 +11,7 @@
 | 注释 | `#` 开头整行忽略（不支持行尾注释） |
 | 空行 | 忽略，可用来分组 |
 | 冒号 | 半角 `:` 与全角 `：` 等价 |
-| 标题 | `title: 文本`（**`functional` 例外，见该节**）；标题会作为图题渲染在图上 |
+| 标题 | `title: 文本`（**`functional` 例外，见该节**）；标题作为名称或工程元数据，论文图注另排 |
 | 标识符 | 正则 `^[A-Za-z_][\w-]*$`：字母或下划线开头，可含字母、数字、下划线、短横线；**不能重复**，不能是纯数字，不能用中文 |
 | 显示文字 | 中文/空格/标点都直接写，**不要加引号** |
 | 大小写 | 关键字不区分大小写（`Process` = `process`），标识符区分大小写 |
@@ -21,8 +21,8 @@
 三条最容易踩的通用坑：
 
 1. **先声明后引用**。`A -> B` 里的 A、B 必须已在上方用 `start/process/class/table/...` 声明过。
-2. **标签里不要再写冒号**。`A -> B: 成功: 200` 只会保留 `成功`（第二个冒号后的内容被丢弃），需要时写成 `成功(200)`。
-3. **标识符别用中文**。中文只能出现在 `as` 后面的显示名位置：`process 校验登录信息 as P`。
+2. 保留 `18:30 前` 等含冒号的真实条件，检查输出是否完整。旧版若截断，先升级服务或等价地写为“18 时 30 分前”。
+3. 别名使用英文标识符，中文写在显示名位置。例如 `usecase 审核申请 as Review`。
 
 ---
 
@@ -68,101 +68,57 @@ A -> E
 
 ---
 
-## 2. usecase · UML 用例图
+## 2. usecase · 按角色画业务目标
 
-标准：OMG UML 2.5.1 §18。系统边界框自动生成，标题即边界名。**默认按角色拆成多张出图，见 2.1。**
+优先使用角色和目标之间的实线关联。角色在边界外，目标用椭圆，关联从角色手部以斜直线连向椭圆边沿。用 `->` 声明 UML 关联，图面无箭头。
 
-```
-title: <系统名>                                 # 同时作为系统边界名称
-actor <显示名> as <别名>
-usecase <显示名> as <别名>
-<别名> -> <别名> [ : <关联标签> ]                 # 实线：关联
-<别名> ..> <别名> [ : include | extend ]         # 虚线：包含 / 扩展
-```
-
-- 参与者必须在系统边界**外**，用例在里面，由渲染器自动摆放。
-- `..>` 的标签**只认 `include` 与 `extend`** 两个词；写别的词会被当成 `include` 且不显示标签。
-
-```
-title: 在线图书系统
-actor 读者 as Reader
-actor 图书管理员 as Admin
-usecase 检索图书 as Search
-usecase 借阅图书 as Borrow
-usecase 登录系统 as Login
-usecase 续借图书 as Renew
-Reader -> Search
-Reader -> Borrow
-Admin -> Manage
-Borrow ..> Login: include
-Search ..> Login: include
-Renew ..> Borrow: extend
+```text
+title: 实验设备共享平台
+actor 借用人 as Borrower
+actor 实验员 as Technician
+usecase 提交预约申请 as Apply
+usecase 查询办理进度 as Track
+usecase 审核预约申请 as Review
+usecase 确认设备交接 as Handoff
+Borrower -> Apply
+Borrower -> Track
+Technician -> Review
+Technician -> Handoff
 ```
 
-`Manage`（维护馆藏）要先声明：`usecase 维护馆藏 as Manage`，否则报未声明。
-
-### 2.1 默认按角色拆图（推荐做法，不画合并图）
-
-**只要写用例图，就默认拆图**：一张图放三个以上参与者，参与者会挤在两侧互相压住，关联线从别的用例椭圆上横穿过去，`«include»` 标签也会叠成一团。按参与者拆成一组视图是 UML 认可的规范表达——每张图只画该角色直接关联的用例，再沿 include/extend 把公共用例（如 `身份登录`）带进来。
+上例有两位有效参与者，默认保存两张角色图。共享用例先声明一次，可分别与不同角色关联。未建立任何关联的参与者会被提示，须核对权限依据。角色数量按实际关联计算。
 
 ```bash
-node scripts/ds.mjs ucv --file system.dsl --outdir figures/usecase   # 每个角色一张
-node scripts/ds.mjs ucv --file system.dsl --with-overview            # 额外给一张全角色总览
+node scripts/ds.mjs ucv --file roles.dsl --outdir figures/usecase
+node scripts/ds.mjs ucv --file roles.dsl --with-overview
 ```
 
-```bash
-curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
-  -H "Content-Type: application/json" \
-  -d '{"source": "…同一段 usecase DSL…", "format": "svg"}'
+仅当用户要求或已有材料明示时才增加包含或扩展，默认样稿省略两者。必须执行的包含行为使用 `基础用例 ..> 被包含用例: include`。按条件插入的扩展使用 `可选用例 ..> 基础用例: extend`。保留显式关系，勿将未知关系标签猜为包含关系。复核 `views[]` 中 `primary` 与 `linked` 的归属，确认 `orphans` 没有遗漏的业务目标。只在需要总览时加 `--with-overview`。详见[接口说明](api-reference.md)。
+
+## 3. functional · 按模块展开具体职责
+
+首行直接写系统名。每层增加两个半角空格，不能跳过中间层，不写箭头。父子关系只表示职责分解。避免把用例图按角色列出的目标改写成同一组图框。
+
+```text
+实验设备共享平台
+  预约受理
+    规则配置
+    资格核验
+    冲突检测
+    时段占用
+  审核与调度
+    审核队列
+    驳回原因维护
+    调度分配
+    通知重试
+  借还验收
+    凭证校验
+    交接登记
+    附件清点
+    状态恢复
 ```
 
-**返回张数（先算好再交付）**
-
-| 项 | 张数 | 说明 |
-| --- | --- | --- |
-| `views[]` | **= 有「角色 → 用例」关联的参与者数** | 每个参与者 1 张 |
-| `overview` | 0 或 1 | 仅 `--with-overview`（或直接读 json 的 `overview`）时落地 |
-| 合计 | 角色数（+1） | 3 个角色 + 总览 = **4 张**；5 个角色不加总览 = **5 张** |
-
-- 只声明 `actor`、没写任何 `角色 -> 用例` 的角色**不出图**，只在 `layoutHint` 里提示；数张数时把它排除。
-- 每张角色图的用例 = 直接关联（`role: "primary"`）+ include/extend 单向带出的公共用例（`role: "linked"`），所以张数按**角色数**算，不按用例数算。
-- 返回字段：`actorCount`（参与者总数）、`viewCount`（角色图张数）、`views[]`（含 `svg`，`format=png` 时含 `pngBase64`）、`overview`、`shared[]`（多角色共用、会重复出现）、`orphans[]`（既无角色使用、也未被 include/extend 引用的用例）。
-- 拆分是**服务端按模型做的**，DSL 不用改；`render --kind usecase` 仍画合并图，适合角色 ≤ 2 的简单场景。
-
----
-
-## 3. functional · 功能结构图
-
-标准：层次化功能分解。**只有缩进，没有连线关键字。**
-
-```
-<系统名>
-  <功能模块>
-    <功能点>
-    <功能点>
-  <功能模块>
-    <功能点>
-```
-
-- 缩进必须是 **2 个空格的整数倍**，奇数个空格直接报错。
-- 第 1 层（0 缩进）= 系统，第 2 层 = 模块，第 3 层及更深 = 功能点。
-- **不支持 `title:`**：`title: xxx` 会被当成一个节点画出来。系统名直接写第一行。
-- 不写任何 `->`，父子关系由缩进自动生成。
-
-```
-在线图书系统
-  用户管理
-    用户注册
-    权限认证
-  馆藏管理
-    图书录入
-    库存盘点
-  借阅管理
-    借书登记
-    还书登记
-```
-
----
+同题用例图说明实验员能“审核预约申请”，这张图进一步细分相关模块的队列、调度和通知职责。中间层名称按模块命名，叶项要有业务依据。短项可竖排，较长或密集职责由引擎自动安排横向列表。
 
 ## 4. sequence · UML 时序图
 
@@ -377,7 +333,7 @@ Editor ..> Export: 调用
 
 ## 9. chen-er · 概念 E-R 图（Chen 记法）
 
-标准：Chen (1976) /《数据库系统概论》。**含属性 = 分 E-R 图；不含属性 = 总 E-R 图**（由是否出现属性自动判定）。
+这里使用单图参与语法，无属性总图最多 64 个实体。SQL 和分图块语法另用 `ds.mjs er`，见 [SQL 与 E-R 建模](sql-to-erd.md)。**含属性 = 分 E-R 图；不含属性 = 总 E-R 图**（由是否出现属性自动判定）。
 
 ```
 title: <图题>
@@ -555,6 +511,35 @@ Runtime ..> App: 部署
 
 ---
 
+## 新增图型
+
+先查 `node scripts/ds.mjs kinds`。以下约定仅适用于已列出对应标识的服务，使用前以 `syntax <kind>` 当前示例为准。
+
+### state · 对象生命周期
+
+```text
+initial I
+state 待审核 as Pending
+state 已确认 as Confirmed
+state 已驳回 as Rejected
+final F
+I -> Pending
+Pending -> Confirmed: 审核通过
+Pending -> Rejected: 审核驳回
+Confirmed -> F
+Rejected -> F
+```
+
+初始转移无触发条件，终态无出口。转移可写 `事件 [守卫] / 动作`。本例只描述审核阶段，确认或驳回均结束本阶段。
+
+### bpmn · 跨参与方业务流程
+
+声明 `pool 设备中心 as Lab` 后，每个开始、任务、网关和结束都属一个池，如 `task 审核申请 as Review in Lab`。池内写 `A -> B`，跨池写 `Apply ~> Review: 预约申请`。把跨池消息误写为普通顺序流会混淆职责。排他网关写不同条件，并行分支配合同步。使用 `node scripts/ds.mjs prompt bpmn` 读取完整案例。
+
+### network · 网络拓扑
+
+读取 `node scripts/ds.mjs syntax network`，根据真实设备清单、区域和链路写入。未声明的连接、协议、地址或端口列为待核实项。服务尚未列出该标识时先说明可用范围。
+
 ## 14. 自然语言 → 图型选择
 
 | 用户说法 | 选这个 kind |
@@ -570,10 +555,15 @@ Runtime ..> App: 部署
 | 「概念模型 / 实体联系 / 分 E-R 图」 | `chen-er` |
 | 「数据库表结构 / 主外键 / 建表」 | `erd`（或 `POST /api/v1/er/views` 直接从 SQL 出全套 E-R 图） |
 | 「跨部门流程 / 谁在哪个环节做什么」 | `swimlane` |
-| 「并行分支 / 活动图 / 状态流转（带分叉汇合）」 | `activity` |
+| 「并行分支 / 活动图」 | `activity` |
+| 「单据生命周期」 | `state` |
+| 「参与方之间的消息与任务」 | `bpmn` |
+| 「网络分区与链路」 | `network` |
 | 「服务器、容器、制品部署在哪台机器」 | `deployment` |
 
-**多图组合**：一篇论文/一份设计文档通常需要 3–6 张图（如 功能结构 + 用例 + 时序 + 类 + E-R + 部署）。批量生成用 `/api/v1/render/batch`（一次 1–10 张），比逐张调用省限流额度。
+服务版本可能还支持 `state`（生命周期）、`network`（网络拓扑）、`bpmn`（业务流程与协作）。先读 `kinds` 的实时清单，再用 `syntax <kind>` 查询具体写法。
+
+一批可提交 1–10 张。CLI 会逐项预检，单独计算预检请求数。
 
 ---
 
@@ -611,11 +601,15 @@ Runtime ..> App: 部署
 | `DFD_BYPASS` | error | 外部实体与数据存储直连 | 中间加一个 `process` |
 | `MESSAGE_LIFELINE` | error | 消息连到了非生命线 | 先 `participant X as X` 再连 |
 | `MESSAGE_NAME` | warning | 消息没有名称 | 补 `: 文本` |
-| `INVALID_USECASE_RELATION` | error | include/extend 连的不是两个用例 | 改成 `用例 ..> 用例: include` |
+| `INVALID_USECASE_RELATION` | error | include/extend 连的不是两个用例 | 按原意核对两端和方向 |
 | `ACTOR_TO_ACTOR` | error | 参与者之间用了关联线 | 改用泛化或在中间加用例 |
 | `REALIZATION_TARGET` | warning | 实现关系箭头没指向接口 | 把接口写到左边：`Api <|.. Impl` |
-| `LARGE_DIAGRAM` | warning | 节点 > 34 或连线 > 40 | 拆成多张子图，论文里更好排 |
+| `LARGE_DIAGRAM` | warning | 节点 > 34 或连线 > 40 | 核对尺寸与完整性，论文流程保留连续原图 |
 | `EMPTY_LABEL` | warning | 有节点名称为空 | 补显示文字 |
+| `FLOW_UNREACHABLE` | error | 步骤从入口不可达 | 核实入口和遗漏的前置路径 |
+| `FLOW_DEAD_END` | error | 普通节点缺少去向 | 补真实后续或明确终止 |
+| `FLOW_NO_EXIT` | error | 循环没有可达出口 | 核实退出条件与目标 |
+| `CYCLIC_INHERITANCE` | error | 继承成环 | 核对继承与实现方向 |
 
 看明细：
 

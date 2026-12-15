@@ -2,11 +2,11 @@
 /**
  * SE Diagram Studio 命令行客户端（零依赖，Node 18+）
  *
- *   node ds.mjs kinds                                  列出 13 种图型
+ *   node ds.mjs kinds                                  列出当前图型
  *   node ds.mjs syntax <kind>                          打印该图型的 DSL 语法与示例
  *   node ds.mjs render --kind flowchart --file a.dsl --out a.svg
  *   node ds.mjs paper  --file flow.dsl [--out flow.svg] [--format svg|png|vsdx]       # 一张流程原图
-  node ds.mjs check  --kind flowchart --file a.dsl   只做规范校验，不落地文件
+ *   node ds.mjs check  --kind flowchart --file a.dsl   只做规范校验，不落地文件
  *   node ds.mjs batch  --manifest list.json --outdir out
  *   node ds.mjs er     --file schema.sql --outdir er
  *   node ds.mjs ucv    --file usecase.dsl --outdir out/usecase   按角色拆成多张用例图（每角色 1 张）
@@ -14,8 +14,7 @@
  * 通用参数：--base https://你的服务地址 / --key sk-xxx
  * 也可用环境变量 DIAGRAM_STUDIO_BASE / DIAGRAM_STUDIO_API_KEY。
  *
- * 服务地址不写死在脚本里：自建服务的域名会变（换域名、过期、迁移），
- * 写死只会在变更后表现为"连不上"，还看不出是地址问题。首次使用先跑 `doctor` 自检。
+ * 自建服务可用 --base 或 DIAGRAM_STUDIO_BASE 指定地址。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -48,9 +47,8 @@ const cmd = args._[0];
 if (typeof args.base === "string") base = args.base.replace(/\/+$/, "");
 const key = typeof args.key === "string" ? args.key : KEY;
 
-function die(message, code = 1) {
-  console.error(`✗ ${message}`);
-  process.exit(code);
+function die(message) {
+  throw new Error(message);
 }
 
 /** 网络类命令的入口守卫：地址没配就直接说清楚怎么配，而不是抛一个 fetch failed。 */
@@ -151,22 +149,33 @@ async function cmdKinds() {
   for (const item of data.kinds) {
     console.log(`  ${item.kind.padEnd(14)} ${item.name.padEnd(18)} ${item.standard}`);
   }
-  console.log("\n查看语法：node ds.mjs syntax <kind>");
+  console.log("\n查看约定：node ds.mjs syntax <kind> · 获取提示词：node ds.mjs prompt <kind>");
 }
 
 async function cmdSyntax() {
   requireBase();
-  const kind = args._[1];
-  if (!kind) die("用法：node ds.mjs syntax <kind>");
+  const kind = args._[1] ?? args.kind;
+  if (typeof kind !== "string") die(`用法：node ds.mjs ${cmd} <kind>`);
   const response = await fetch(`${base}/api/v1/capabilities`);
   if (!response.ok) die(await describeError(response));
   const data = await response.json();
-  const item = data.kinds.find((entry) => entry.kind === kind);
-  if (!item) die(`未知图型 ${kind}，可选：${data.kinds.map((k) => k.kind).join(", ")}`);
-  console.log(`${item.kind} · ${item.name} · ${item.standard}\n`);
-  console.log(`语法：${item.syntax}\n`);
-  console.log("示例：");
-  console.log(item.example);
+  const item = data.kinds.find(entry => entry.kind === kind);
+  if (!item) die(`未知图型 ${kind}，可选：${data.kinds.map(k => k.kind).join(", ")}`);
+  const rules = Array.isArray(item.rules) ? item.rules : [];
+  const syntax = [item.syntax, ...rules, "语法示例", item.example].filter(Boolean).join("\n");
+  if (cmd === "syntax") {
+    console.log(`${item.kind} · ${item.name} · ${item.standard}\n${syntax}`);
+    return;
+  }
+  const prompt = item.prompt || [
+    `请根据以下语法生成${item.name}，仅输出 DSL，保留已核实的业务事实。`,
+    syntax, "我的业务需求",
+  ].join("\n");
+  if (typeof args.out === "string") {
+    fs.mkdirSync(path.dirname(path.resolve(args.out)), {recursive:true});
+    fs.writeFileSync(args.out, prompt + "\n", "utf8");
+    console.error("已保存提示词：" + args.out);
+  } else console.log(prompt);
 }
 
 function exportFormat() {
@@ -180,7 +189,6 @@ function exportFormat() {
 
 async function cmdRender() {
   requireBase();
-  preflight();
   const kind = args.kind;
   if (typeof kind !== "string") die("缺少 --kind，可用 node ds.mjs kinds 查看。");
   const format = exportFormat();
@@ -192,6 +200,8 @@ async function cmdRender() {
   if (page) body.page = page;
   if (format === "png") body.dpi = Number(args.dpi === "600" ? 600 : 300);
 
+  await precheck([body]);
+  preflight();
   const endpoint = `${base}/api/v1/render/${format}`;
   const response = await postJson(endpoint, body);
   if (!response.ok) die(await describeError(response));
@@ -208,20 +218,22 @@ async function cmdRender() {
 
   const issues = response.headers.get("x-diagram-errors") ?? "0";
   console.log(`✓ ${kind} → ${out}  ${(buffer.length / 1024).toFixed(1)}KB`);
-  console.log(`  规范错误数：${issues}${issues === "0" ? "（符合标准画法）" : "（建议跑 node ds.mjs check 看具体条目）"}`);
+  console.log(`  规范错误数：${issues}${issues === "0" ? "（请核对成图）" : "（建议跑 node ds.mjs check 看具体条目）"}`);
 }
 
 async function cmdPaperFlow() {
   requireBase();
-  preflight();
   const source = readSource();
   const format = exportFormat();
   const parent = typeof args.outdir === "string" ? args.outdir : "out";
   const name = typeof args.file === "string" ? path.parse(args.file).name : "flowchart";
   const out = typeof args.out === "string" ? args.out : path.join(parent, name + "." + format);
   const body = { source, page: pageFromArgs(), format };
+  const dpi = args.dpi === "600" ? 600 : 300;
+  await precheck([{kind:"flowchart",source,page:body.page,dpi}]);
+  preflight();
   const response = format === "png"
-    ? await postJson(`${base}/api/v1/render/png`, { ...body, kind: "flowchart", dpi: Number(args.dpi ?? 300) })
+    ? await postJson(`${base}/api/v1/render/png`, { ...body, kind: "flowchart", dpi })
     : await postJson(`${base}/api/v1/flowchart/views`, body);
   if (!response.ok) die(await describeError(response));
   if (format === "png") {
@@ -242,37 +254,71 @@ async function cmdPaperFlow() {
   console.log(`✓ ${out}`);
 }
 
+/** Validation never calls the billable batch endpoint, even when a server predates validation. */
+async function validateInput(input, prefix = "", checkOnly = false) {
+  const response = await fetch(`${base}/api/v1/validate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if ([404, 405, 501].includes(response.status)) {
+    if (checkOnly) die("此服务尚未提供免积分检查。请升级服务或按该版本的语法手册人工核对。");
+    console.error("此服务没有免积分检查接口。将按旧版接口提交原始输入，请核对导出结果。");
+    return "unsupported";
+  }
+  const data = await response.json().catch(() => null);
+  if (!data || typeof data.valid !== "boolean") {
+    die(`${prefix}预检失败，HTTP ${response.status}。 ${data?.message || "请确认服务版本与地址。"}`);
+  }
+  const issues = Array.isArray(data.issues) ? data.issues : [];
+  if (checkOnly) {
+    console.log(`节点 ${data.nodes ?? "—"} · 连线 ${data.edges ?? "—"} · 错误 ${data.errors ?? (data.valid ? 0 : 1)} · 建议 ${data.warnings ?? 0}`);
+  }
+  if (data.message) console.error(prefix + data.message);
+  for (const issue of issues) {
+    if (issue.severity === "info" && !checkOnly) continue;
+    const line = issue.line ? `第 ${issue.line} 行` : "";
+    const path = Array.isArray(issue.path) ? issue.path.join(".") : "";
+    const where = [line, path, issue.nodeId, issue.edgeId].filter(Boolean).join(" · ");
+    console.error(`${prefix}[${issue.severity ?? "error"}] ${issue.code ?? ""} ${where} ${issue.message ?? ""}`.trim());
+  }
+  return response.ok && data.valid ? "valid" : "blocked";
+}
+
+async function precheck(items) {
+  let blocked = false;
+  for (const [index, item] of items.entries()) {
+    const prefix = cmd === "batch" ? `#${index} ${item?.kind ?? ""} ` : "";
+    const status = await validateInput(item, prefix);
+    if (status === "blocked") blocked = true;
+    if (status === "unsupported") break;
+  }
+  if (blocked) die("预检未通过，尚未提交渲染。请按行号和问题描述修订输入，保留业务关系。");
+}
+
 async function cmdCheck() {
   requireBase();
-  preflight();
   const kind = args.kind;
   if (typeof kind !== "string") die("缺少 --kind。");
-  const source = readSource();
-  const response = await postJson(`${base}/api/v1/render/batch`, { format: "json", items: [{ kind, source }] });
-  if (!response.ok) die(await describeError(response));
-  const data = await response.json();
-  const item = data.results?.[0];
-  if (!item?.ok) die(item?.message ?? "校验失败");
-  const issues = item.issues ?? [];
-  const errors = issues.filter((entry) => entry.severity === "error");
-  const warnings = issues.filter((entry) => entry.severity === "warning");
-  console.log(`节点 ${item.model.nodes.length} · 连线 ${item.model.edges.length} · 错误 ${errors.length} · 建议 ${warnings.length}`);
-  for (const entry of issues) {
-    console.log(`  [${entry.severity}] ${entry.code} ${entry.message}${entry.rule ? `（${entry.rule}）` : ""}`);
-  }
-  if (errors.length) process.exitCode = 1;
+  const status = await validateInput({kind, source:readSource(), page:pageFromArgs()}, "", true);
+  if (status !== "valid") process.exitCode = 1;
 }
 
 async function cmdBatch() {
   requireBase();
-  preflight();
   if (typeof args.manifest !== "string") die("缺少 --manifest <json>。");
   const manifest = JSON.parse(fs.readFileSync(args.manifest, "utf8"));
-  const items = Array.isArray(manifest) ? manifest : manifest.items;
+  const entries = Array.isArray(manifest) ? manifest : manifest.items;
+  const items = Array.isArray(entries) ? entries.map(item => ({
+    ...item,
+    dpi: item?.dpi ?? (args.dpi === "600" ? 600 : 300),
+  })) : entries;
   if (!Array.isArray(items) || !items.length) die("manifest 需要是数组或 { items: [...] }。");
   if (items.length > 10) die("单次 batch 最多 10 张，请拆成多次。");
 
   const format = exportFormat();
+  await precheck(items);
+  preflight();
   const response = await postJson(`${base}/api/v1/render/batch`, { format, items, dpi: Number(args.dpi === "600" ? 600 : 300) });
   if (!response.ok) die(await describeError(response));
   const data = await response.json();
@@ -290,6 +336,7 @@ async function cmdBatch() {
     saved += 1;
   }
   console.log(`共 ${data.count} 张，成功 ${data.succeeded} 张，已保存 ${saved} 个文件到 ${outdir}/`);
+  if (saved !== items.length) process.exitCode = 1;
 }
 
 async function cmdEr() {
@@ -321,7 +368,7 @@ async function cmdEr() {
   if ((data.globalFullPages?.length ?? 0) > 0) {
     data.globalFullPages.forEach((view, index) => write(view, `总ER-含属性-第${index + 1}页`));
   }
-  for (const item of data.conflicts) console.log(`  · ${item.message ?? JSON.stringify(item)}`);
+  for (const item of data.conflicts) console.log(`  · ${typeof item === "string" ? item : item.message ?? JSON.stringify(item)}`);
 }
 
 async function cmdUsecase() {
@@ -330,6 +377,7 @@ async function cmdUsecase() {
   const source = typeof args.file === "string" ? fs.readFileSync(args.file, "utf8") : readStdin();
   if (!source.trim()) die("缺少 --file（用例图 DSL）。");
   const format = exportFormat();
+  await precheck([{kind:"usecase",source}]);
   const response = await postJson(`${base}/api/v1/usecase/views`, { source, format, dpi: Number(args.dpi === "600" ? 600 : 300) });
   if (!response.ok) die(await describeError(response));
   const data = await response.json();
@@ -360,7 +408,7 @@ async function cmdUsecase() {
 async function cmdDoctor() {
   console.log("SE Diagram Studio 自检\n");
   console.log(`  服务地址  ${base || "（未配置）"}`);
-  console.log(`  API Key   ${key ? `${key.slice(0, 6)}…${key.slice(-4)}` : "（未配置，生产环境会 401）"}`);
+  console.log(`  API Key   ${key ? "已配置" : "未配置；免积分检查仍可用"}`);
   if (!base) {
     console.log("\n✗ 先设置服务地址：export DIAGRAM_STUDIO_BASE='https://你的服务地址'");
     process.exitCode = 1;
@@ -397,10 +445,11 @@ const usage = `SE Diagram Studio CLI
   node ds.mjs doctor
   node ds.mjs kinds
   node ds.mjs syntax <kind>
+  node ds.mjs prompt <kind> [--out prompt.txt]
   node ds.mjs render --kind <kind> --file <dsl> [--out a.svg] [--outline] [--format svg|png|vsdx] [--dpi 600]
                      [--theme color] [--orientation landscape] [--margin 15] [--caption "图 1"]
   node ds.mjs paper  --file flow.dsl [--out flow.svg]       # 一张流程原图
-  node ds.mjs check  --kind <kind> --file <dsl>
+  node ds.mjs check  --kind <kind> --file <dsl>  # 免积分预检
   node ds.mjs batch  --manifest list.json [--outdir out] [--format svg|png|vsdx]
   node ds.mjs er     --file schema.sql [--outdir out/er] [--format svg|png|vsdx]
   node ds.mjs ucv    --file usecase.dsl [--outdir out/usecase] [--format svg|png|vsdx] [--with-overview]
@@ -411,7 +460,7 @@ const usage = `SE Diagram Studio CLI
 try {
   if (cmd === "doctor") await cmdDoctor();
   else if (cmd === "kinds") await cmdKinds();
-  else if (cmd === "syntax") await cmdSyntax();
+  else if (cmd === "syntax" || cmd === "prompt") await cmdSyntax();
   else if (cmd === "paper") await cmdPaperFlow();
   else if (cmd === "render") await cmdRender();
   else if (cmd === "check") await cmdCheck();
@@ -420,5 +469,6 @@ try {
   else if (cmd === "ucv" || cmd === "usecase") await cmdUsecase();
   else console.log(usage);
 } catch (error) {
-  die(error instanceof Error ? error.message : String(error));
+  console.error("✗ " + (error instanceof Error ? error.message : String(error)));
+  process.exitCode = 1;
 }

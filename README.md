@@ -1,6 +1,6 @@
 # Diagram Studio Skill
 
-> 让 AI Agent 直接调用 SE Diagram Studio 的渲染引擎，把一句自然语言变成符合 GB/T 1526、OMG UML 2.5.1、Chen (1976) 与 Crow's Foot 规范的论文插图。服务地址默认 `https://47-251-74-254.sslip.io`（示例部署），可用 `DIAGRAM_STUDIO_BASE` 覆盖；技能不内置密钥。
+> 外部 AI 读取这里的制图规则并编写 DSL。SE Diagram Studio 提供语法校验、确定性布局与文件导出，图稿支持 SVG、PNG 和 VSDX。
 
 这是一个 **Agent Skill**（技能包），不是独立软件。装进本地技能目录后，AI 会按包内的 DSL 语法书写伪代码，调用远端 API 出图。
 
@@ -8,14 +8,14 @@
 
 ## 为什么需要它
 
-大模型能读懂"画一张图书借阅系统的用例图"，但画不出符合答辩要求的图——符号位置、判断框出口、泳道分栏、E-R 基数记法都有各自的规范约束。本技能把这些约束固化成 13 种图型的 DSL 语法与校验规则，模型只需照语法填内容，排版交给渲染引擎。
+用例图按角色说明业务目标，功能结构图按模块细化实现职责。先运行免积分检查，修正报错，再出图并核对实际业务含义和文字间距。
 
 | 能力 | 说明 |
 |---|---|
-| 13 种图型 | 流程图 / 用例图 / 功能结构图 / 时序图 / 类图 / 数据流图 / 架构图 / 构件图 / 概念 E-R / 数据库 ERD / 泳道图 / 活动图 / 部署图 |
+| 16 种图型 | 流程图 / 用例图 / 功能结构图 / 时序图 / 类图 / 数据流图 / 架构图 / 构件图 / 概念 E-R / 数据库 ERD / 泳道图 / 活动图 / 部署图 / 状态图 / 网络拓扑图 / BPMN 协作图 |
 | 输出格式 | 可编辑 SVG、PNG（300 / 600 DPI）和可编辑的 Visio 绘图（.vsdx） |
-| 规范自检 | 响应头 `X-Diagram-Errors` 返回规范问题条数，可先校验后出图 |
-| 批量渲染 | 单次请求最多 10 张 |
+| 规范自检 | 响应头 `X-Diagram-Errors` 返回错误数。先用免积分的 `check` 检查并按行修订 |
+| 批量渲染 | 单次请求最多 10 张，预检有错误时先修订输入 |
 | **SQL 体检** | 本地分析建表脚本，找出引擎推断不到的业务联系（审核人、发布者、多对多中介表），生成概念 E-R DSL 骨架 |
 | **用例图按角色拆图** | 用例图的**默认**出图方式：一段用例 DSL → 每个参与者一张独立用例图（张数 = 角色数），加 `--with-overview` 再附 1 张全角色总览；公共用例自动带出，孤立用例单独提示 |
 | 零依赖 CLI | `scripts/ds.mjs` + `scripts/sql-audit.mjs` 只用 Node.js 内置模块，无需 `npm install` |
@@ -49,7 +49,7 @@ git clone https://github.com/LeastBit/diagram-studio-skill.git \
 ~/.workbuddy/skills/diagram-studio/
 ├── SKILL.md
 ├── references/
-│   ├── dsl-syntax.md        # 13 种图型的 DSL 伪代码语法
+│   ├── dsl-syntax.md        # 16 种图型的 DSL 伪代码语法
 │   ├── sql-to-erd.md        # 脏 SQL → 规范 E-R 图：补全引擎看不见的关系
 │   └── api-reference.md     # 鉴权 / 计费 / 端点 / 错误码
 └── scripts/
@@ -78,11 +78,13 @@ export DIAGRAM_STUDIO_API_KEY="sk-你的密钥"
 ```bash
 cd ~/.workbuddy/skills/diagram-studio
 
-# 列出 13 种图型
+# 列出 16 种图型
 node scripts/ds.mjs kinds
 
 # 查看某种图型的 DSL 语法
 node scripts/ds.mjs syntax sequence
+node scripts/ds.mjs prompt usecase
+node scripts/ds.mjs check --kind flowchart --file flow.dsl
 
 # 从 DSL 文本渲染 SVG
 node scripts/ds.mjs render --kind flowchart --source "start S: 开始
@@ -93,9 +95,9 @@ S -> I -> E" --out fig-3-1.svg
 # 直接生成可编辑的 Visio 文件
 node scripts/ds.mjs render --kind flowchart --file flow.dsl --out flow.vsdx
 
-# 出 600 DPI PNG，带图题
+# 出 600 DPI PNG
 node scripts/ds.mjs render --kind usecase --file uc.dsl \
-  --format png --dpi 600 --caption "图 3-1 系统用例图" --out fig-3-1.png
+  --format png --dpi 600 --out fig-3-1.png
 
 # 只做规范校验，不出图（查看错误码）
 node scripts/ds.mjs check --kind flowchart --file fc.dsl
@@ -129,7 +131,7 @@ node scripts/ds.mjs er --file er/model.dsl --outdir figures/er
 
 | 类别 | 含义 | 处理 |
 |---|---|---|
-| T1 可推断 | 外键规范，引擎自动画 | 不用管 |
+| T1 已声明 | 以实际外键和唯一性约束确定联系 | 复核可选性和基数 |
 | T2 可救 | 字段在，但命名让引擎认不出（`dept_id`、`uid`） | 改名或手写联系 |
 | **T3 结构缺失** | 业务上必然有联系，库里连字段都没有（审核人、发布者、回复人） | **只能靠读业务补** |
 | T4 不该画 | 字典、config、token、日志表 | 明确排除 |
@@ -163,7 +165,7 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
 
 | 输出 | 含义 |
 |---|---|
-| `views[]` | 每个参与者一张图（**张数 = 有「角色 → 用例」关联的参与者数**），只含他直接关联的用例 + 沿 include/extend 单向带出的公共用例 |
+| `views[]` | 每个参与者一张图（**张数 = 有「角色 → 用例」关联的参与者数**），只含他直接关联的用例 + 有明确依据的包含或扩展用例 |
 | `overview` | 全角色画在一张图上的对照图 |
 | `shared[]` | 被多个角色共用、会在多张图里重复出现的用例 |
 | `orphans[]` | 既无角色使用、也未被 include/extend 引用的用例 —— 通常是漏了关联 |
@@ -183,7 +185,7 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
 
 ---
 
-## 13 种图型
+## 16 种图型
 
 | kind | 名称 | 规范依据 |
 |---|---|---|
@@ -200,10 +202,11 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
 | `swimlane` | 泳道图 | 跨职能流程图惯例 |
 | `activity` | 活动图 | UML 2.5.1 |
 | `deployment` | 部署图 | UML 2.5.1 |
+| `state` | 对象状态图 | UML 状态机 |
+| `network` | 网络拓扑图 | 物理链路与逻辑流 |
+| `bpmn` | 跨参与方协作图 | BPMN 2.0.2 常用子集 |
 
 每种图型的语句表、最小示例、完整示例与易错点见 [`references/dsl-syntax.md`](references/dsl-syntax.md)。
-
----
 
 ## 直接调 API
 
@@ -215,8 +218,8 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/svg" \
   -H "Content-Type: application/json" \
   -d '{
     "kind": "flowchart",
-    "dsl": "start S: 开始\ninput I: 输入读者证号\nend E: 结束\nS -> I -> E",
-    "page": { "theme": "mono", "caption": "图 3-1 借阅流程" }
+    "source": "start S: 开始\ninput I: 输入读者证号\nend E: 结束\nS -> I -> E",
+    "page": { "theme": "mono" }
   }'
 ```
 
