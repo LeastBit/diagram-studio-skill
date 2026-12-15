@@ -1,6 +1,6 @@
 # DSL 伪代码语法手册
 
-v1.5.0 的目标目录包含 25 种图型。先使用 `node scripts/ds.mjs kinds` 确认当前服务的图型，再用 `syntax <kind>` 或 `prompt <kind>` 查看实时输入规则。以下是常用语法举例。先声明后引用。
+v1.5.1 的目标目录包含 25 种图型。先使用 `node scripts/ds.mjs kinds` 确认当前服务的图型，再用 `syntax <kind>` 或 `prompt <kind>` 查看实时输入规则。以下是常用语法举例。先声明后引用。
 
 ---
 
@@ -70,7 +70,7 @@ A -> E
 
 ## 2. usecase · 按角色画业务目标
 
-优先使用角色和目标之间的实线关联。角色在边界外，目标用椭圆，关联从角色手部以斜直线连向椭圆边沿。用 `->` 声明 UML 关联，图面无箭头。
+优先使用角色和目标之间的实线关联。默认隐藏系统边界框与框内标题。目标用椭圆，关联从角色手部以斜直线连向椭圆边沿。用 `->` 声明 UML 关联，图面无箭头。
 
 ```text
 title: 实验设备共享平台
@@ -86,12 +86,34 @@ Technician -> Review
 Technician -> Handoff
 ```
 
-上例有两位有效参与者，默认保存两张角色图。共享用例先声明一次，可分别与不同角色关联。未建立任何关联的参与者会被提示，须核对权限依据。角色数量按实际关联计算。
+上例有两位有效参与者，默认保存两张无框角色图。`title:` 把“实验设备共享平台”记为图名，不会单独触发画框或在图内显示文字。共享用例先声明一次，可分别与不同角色关联。未建立任何关联的参与者会被提示，须核对权限依据。角色数量按实际关联计算。
 
 ```bash
 node scripts/ds.mjs ucv --file roles.dsl --outdir figures/usecase
 node scripts/ds.mjs ucv --file roles.dsl --with-overview
 ```
+
+### 可选系统边界
+
+只有明确要求外框时才开启边界。将 `boundary: on` 或 `boundary: off` 单独写一行，与角色和用例声明分开。开启时，参与者留在边界外，用例椭圆位于框内。以下示例只加边框，不提供标题。禁止用“系统”或角色名称补位。
+
+```text
+boundary: on
+actor 借用人 as Borrower
+usecase 提交预约申请 as Apply
+Borrower -> Apply
+```
+
+| DSL 设置 | 未传页面覆盖参数时的图面 |
+| --- | --- |
+| 未写 `boundary:`，无论是否有 `title:` | 不显示边框和框内标题 |
+| `boundary: off` | 不显示边框和框内标题 |
+| `boundary: on` 且没有 `title:` | 仅显示边框，无标题 |
+| `boundary: on` 且有 `title: 实验设备共享平台` | 显示边框，框内显示“实验设备共享平台” |
+
+若要在本次出图中覆盖 DSL，可传 `--usecase-boundary on` 或 `--usecase-boundary off`。对应的 `page.usecaseBoundary` 优先于 DSL。角色图和 `--with-overview` 总览遵循同一设置，保存的图稿需先更新设置再按 ID 重新导出。
+
+### 关联与依赖
 
 仅当用户要求或已有材料明示时才增加包含或扩展，默认样稿省略两者。必须执行的包含行为使用 `基础用例 ..> 被包含用例: include`。按条件插入的扩展使用 `可选用例 ..> 基础用例: extend`。保留显式关系，勿将未知关系标签猜为包含关系。复核 `views[]` 中 `primary` 与 `linked` 的归属，确认 `orphans` 没有遗漏的业务目标。只在需要总览时加 `--with-overview`。详见[接口说明](api-reference.md)。
 

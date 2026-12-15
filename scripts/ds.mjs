@@ -132,6 +132,13 @@ function pageFromArgs(kind = args.kind) {
     if (kind === "functional") page.functionalLayout = layout;
     else if (cmd !== "batch") die("--functional-layout 只用于 functional 功能结构图。");
   }
+  // Leave the field absent when omitted so the DSL can choose its boundary.
+  const boundary = args["usecase-boundary"];
+  if (boundary !== undefined) {
+    if (!["on","off"].includes(boundary)) die("--usecase-boundary 支持 on 或 off。");
+    if (kind === "usecase") page.usecaseBoundary = boundary === "on";
+    else if (cmd !== "batch") die("--usecase-boundary 只用于 usecase 用例图。");
+  }
   if (typeof args.margin === "string") page.margin = Number(args.margin);
   if (typeof args.font === "string") page.fontFamily = args.font;
   if (args["font-size"] !== undefined) {
@@ -396,10 +403,15 @@ async function cmdBatch() {
   if (entries.length > 10) die("单次 batch 最多 10 张，请拆成多次。");
   if (args["functional-layout"] !== undefined && !entries.some(item => item?.kind === "functional"))
     die("--functional-layout 需要清单中至少有一张 functional 功能结构图。");
+  if (args["usecase-boundary"] !== undefined && !entries.some(item => item?.kind === "usecase"))
+    die("--usecase-boundary 需要清单中至少有一张 usecase 用例图。");
   const items = entries.map((item, index) => {
     if (!item || typeof item.kind !== "string") die(`#${index} 缺少图型 kind。`);
     if (item.page !== undefined && (!item.page || typeof item.page !== "object" || Array.isArray(item.page)))
       die(`#${index} 的 page 应为对象。`);
+    if (item.page?.usecaseBoundary !== undefined &&
+        (item.kind !== "usecase" || typeof item.page.usecaseBoundary !== "boolean"))
+      die(`#${index} 的 page.usecaseBoundary 仅适用于用例图，值应为布尔值 true 或 false。`);
     const defaults = pageFromArgs(item.kind);
     return {
       ...item,
@@ -467,11 +479,12 @@ async function cmdEr() {
 async function cmdUsecase() {
   requireBase();
   // /usecase/views 同样不校验 API Key，不做 Key 预检。
-  const source = typeof args.file === "string" ? fs.readFileSync(args.file, "utf8") : readStdin();
-  if (!source.trim()) die("缺少 --file（用例图 DSL）。");
+  const source = readSource();
+  if (!source.trim()) die("缺少用例图 DSL，请用 --file 或 --source 提供输入。");
   const format = exportFormat();
-  await precheck([{kind:"usecase",source}]);
-  const response = await postJson(`${base}/api/v1/usecase/views`, { source, format, dpi: Number(args.dpi === "600" ? 600 : 300) });
+  const page = pageFromArgs("usecase");
+  await precheck([{kind:"usecase",source,page}]);
+  const response = await postJson(`${base}/api/v1/usecase/views`, { source, page, format, dpi: Number(args.dpi === "600" ? 600 : 300) });
   if (!response.ok) die(await describeError(response));
   const data = await response.json();
 
@@ -486,7 +499,7 @@ async function cmdUsecase() {
     console.log(`  ✓ ${name} → ${file}（用例 ${view.usecases.length}）`);
   };
 
-  console.log(`${data.title} · 参与者 ${data.actorCount} · 角色图 ${data.views.length} 张${args["with-overview"] === true ? " + 总览 1 张" : ""} = 共 ${data.views.length + (args["with-overview"] === true ? 1 : 0)} 张`);
+  console.log(`${data.title ? data.title + " · " : ""}参与者 ${data.actorCount} · 角色图 ${data.views.length} 张${args["with-overview"] === true ? " + 总览 1 张" : ""} = 共 ${data.views.length + (args["with-overview"] === true ? 1 : 0)} 张`);
   data.views.forEach((view, index) => write(view, `${String(index + 1).padStart(2, "0")}-${safe(view.actorLabel)}用例视图`));
   if (args["with-overview"] === true) write(data.overview, "总览-全角色用例图");
   const idle = Math.max(0, data.actorCount - data.views.length);
@@ -544,17 +557,23 @@ const usage = `SE Diagram Studio CLI
   node ds.mjs render --kind <kind> --file <dsl> [--out a.svg] [--outline] [--format svg|png|vsdx] [--dpi 600]
                      [--theme mono|color] [--orientation portrait|landscape] [--margin 15] [--font-size 16]
                      [--functional-layout auto|tree|compact]  # 仅功能结构图，check 与 batch 同样支持
+                     [--usecase-boundary on|off]           # 仅用例图，check 与 batch 同样支持
   node ds.mjs export --id <diagramId> [--out 文件名] [--format svg|vsdx|png|json] [--dpi 300|600]
   node ds.mjs paper  --file flow.dsl [--out flow.svg]       # 一张流程原图
   node ds.mjs check  --kind <kind> --file <dsl>  # 免积分预检
   node ds.mjs batch  --manifest list.json [--outdir out] [--format svg|png|vsdx]
   node ds.mjs er     --file schema.sql [--outdir out/er] [--format svg|png|vsdx]
-  node ds.mjs ucv    --file usecase.dsl [--outdir out/usecase] [--format svg|png|vsdx] [--with-overview]
-                     # 用例图默认走这个：每个参与者 1 张，加 --with-overview 再多 1 张总览
+  node ds.mjs ucv    (--file usecase.dsl | --source <dsl>) [--outdir out/usecase] [--format svg|png|vsdx] [--with-overview]
+                     [--usecase-boundary on|off]
+                     # 每位参与者 1 张。--with-overview 另存总览。
+                     # 未传边界选项时按 DSL 的 boundary: on 或 off，默认无框。
+                     # 只有开启边界且 DSL 提供 title: 才显示框内标题。
 
   环境变量：DIAGRAM_STUDIO_BASE（当前 ${base || "未配置"}）· DIAGRAM_STUDIO_API_KEY`;
 
 try {
+  if (args["usecase-boundary"] !== undefined && !["check","render","batch","ucv","usecase"].includes(cmd))
+    die("--usecase-boundary 仅用于用例图的 check、render、batch 和 ucv。已保存的图稿请先调整并保存后再导出。");
   if (cmd === "doctor") await cmdDoctor();
   else if (cmd === "kinds") await cmdKinds();
   else if (cmd === "syntax" || cmd === "prompt") await cmdSyntax();

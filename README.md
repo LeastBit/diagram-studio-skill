@@ -1,4 +1,4 @@
-# Diagram Studio Skill · v1.5.0
+# Diagram Studio Skill · v1.5.1
 
 > 外部 AI 读取这里的制图规则并编写 DSL。SE Diagram Studio 提供语法校验、确定性布局与文件导出，图稿支持 SVG、PNG 和 VSDX。
 
@@ -8,7 +8,7 @@
 
 ## 为什么需要它
 
-用例图按角色说明业务目标，功能结构图按模块细化实现职责。根据数据授权范围选择在浏览器本地制图或调用 API，出图后核对实际业务含义和文字间距。
+用例图按角色说明业务目标，默认隐藏系统边界和框内标题。功能结构图按模块细化实现职责。根据数据授权范围选择在浏览器本地制图或调用 API，出图后核对实际业务含义和文字间距。
 
 | 能力 | 说明 |
 |---|---|
@@ -27,7 +27,7 @@
 
 ### 方式一：下载压缩包（推荐）
 
-从[网站下载技能包](https://47-251-74-254.sslip.io/downloads/diagram-studio.zip?v=1.5.0)，将 `diagram-studio.zip` 解压到本地技能目录。
+从[网站下载技能包](https://47-251-74-254.sslip.io/downloads/diagram-studio.zip?v=1.5.1)，将 `diagram-studio.zip` 解压到本地技能目录。
 
 ```bash
 # macOS / Linux
@@ -130,7 +130,7 @@ node scripts/ds.mjs export --id "$DIAGRAM_ID" --out updated.json
 
 ## 研究数据图
 
-v1.5.0 增加五种由数据决定坐标、区间或矩阵的研究图型。先查目录，再按问题选择图型。缺少原始观测或适用的汇总数据时，先列出所缺字段和口径。禁止复制演示数字、反推或虚构观测。以下命令中，`authorized.dsl` 指已获准提交的研究级汇总。
+以下五种研究图型由数据决定坐标、区间或矩阵。先查目录，再按问题选择图型。缺少原始观测或适用的汇总数据时，先列出所缺字段和口径。禁止复制演示数字、反推或虚构观测。以下命令中，`authorized.dsl` 指已获准提交的研究级汇总。
 
 ```bash
 node scripts/ds.mjs kinds
@@ -216,16 +216,27 @@ node scripts/ds.mjs er --file er/model.dsl --outdir figures/er
 
 以每位参与者能完成的业务目标为主，采用无箭头的斜直线关联。只有资料明确要求包含或扩展关系时才使用 `include`、`extend`。模块功能由功能结构图分别说明。
 
+v1.5.1 起默认不画系统边界，`title: 名称` 单独出现时只记录图名。需要边框时可在 DSL 单独写一行 `boundary: on`，也可在本次命令加 `--usecase-boundary on`。启用边界后，有真实标题才在框内显示。未填写 `title:` 时只加边框，不会补“系统”。
+
 ```bash
-# 照常写一张完整的用例 DSL
+# 默认按 DSL 出图，未指定边界时无框
 node scripts/ds.mjs ucv --file uc.dsl --outdir figures/usecase
 ```
 
 ```bash
-# 等价 HTTP 调用
+# 仅在本次出图中开启边框，各角色与总览一起生效
+node scripts/ds.mjs ucv --file uc.dsl --outdir figures/framed --with-overview --usecase-boundary on
+
+# 只在本次检查中覆盖 DSL，关闭边框
+node scripts/ds.mjs check --kind usecase --file uc.dsl --usecase-boundary off
+```
+
+`check`、`render`、`batch`、`ucv` 的选项均为 `--usecase-boundary on|off`。省略选项时由 DSL 的 `boundary: on` 或 `boundary: off` 决定。API 的 `page.usecaseBoundary` 为布尔值，优先于 DSL。批量清单中的单项页面设置优先于命令行默认值。下例通过 API 开启无标题外框。
+
+```bash
 curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
   -H "Content-Type: application/json" \
-  -d '{"source": "…同一段 usecase DSL…", "format": "svg"}'
+  -d '{"source":"actor 借用人 as B\nusecase 提交申请 as Apply\nB -> Apply","format":"svg","page":{"usecaseBoundary":true}}'
 ```
 
 拆分在服务端按模型完成，DSL 不用改：

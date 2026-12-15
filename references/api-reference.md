@@ -10,7 +10,7 @@
 | `GET /api/v1/capabilities` | 获取 `version`、`formats`、`batchFormats`、`endpoints` 和 `kinds` |
 | `POST /api/v1/validate` | 检查一张 DSL 的语法、模型和适用的成图规则，返回 JSON |
 
-v1.5.0 支持的目录包含 25 种图型。图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
+v1.5.1 支持的目录包含 25 种图型。图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
 
 ```powershell
 node scripts/ds.mjs prompt usecase | Set-Clipboard
@@ -49,6 +49,7 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/validate" \
 | page 字段 | 取值与作用 |
 | --- | --- |
 | `format`、`orientation` | `A4`，`portrait` 或 `landscape`。功能图省略方向时按纵向测算，其他图型按内容选择 |
+| `usecaseBoundary` | 用例图专用，布尔值 `true` 开启系统边界，`false` 隐藏。省略时按 DSL 的 `boundary:` 指令，缺省隐藏 |
 | `functionalLayout` | 功能结构图专用，`auto` 先测树图自然宽度并与 A4 内宽比较，`tree` 为竖条树图，`compact` 为紧凑横排 |
 | `margin`、`fit` | 0–40 毫米；`page`、`width` 或 `content` |
 | `fontFamily`、`fontSize` | 默认 `SimSun, serif` 和 16 px，范围 8–36 px |
@@ -64,6 +65,29 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/vsdx" \
 ```
 
 查看 `X-Diagram-Errors`、`X-Diagram-Warnings` 和 `X-Diagram-Review`。旧服务可能只返回错误数。成图前的标准检查与实际视觉验收均需完成。
+
+## 用例图的系统边界
+
+`POST /api/v1/validate`、单图渲染和批量的各 `items[]` 使用相同的输入。默认省略 `page.usecaseBoundary`。单独一行 `boundary: on` 或 `boundary: off` 控制 DSL 边界。显式布尔字段优先于指令，包括 `false` 覆盖 `boundary: on` 的情况。两者都没有时不画框。单独的 `title:` 只记录图名。仅当开启边界且提供了真实 `title:` 时才显示框内标题。以下请求明确要求外框、没有标题，图面不会自动补“系统”。
+
+```json
+{
+  "kind": "usecase",
+  "source": "actor 借用人 as Borrower\nusecase 提交预约申请 as Apply\nBorrower -> Apply",
+  "page": {"usecaseBoundary": true}
+}
+```
+
+`POST /api/v1/usecase/views` 在请求顶层传 `source`、可选 `page`、`format` 等，不需要 `kind`。各角色视图和总览使用同一边界设置。边界开关独立于 `page.showPage` 和图注。
+
+```bash
+node scripts/ds.mjs check --kind usecase --file roles.dsl --usecase-boundary on
+node scripts/ds.mjs render --kind usecase --file roles.dsl --usecase-boundary on --out roles.svg
+node scripts/ds.mjs ucv --file roles.dsl --usecase-boundary off --with-overview
+node scripts/ds.mjs batch --manifest list.json --usecase-boundary off
+```
+
+CLI 的 `on`、`off` 分别转换为 JSON 布尔值 `true`、`false`。没有覆盖需求时省略选项，让服务解析 DSL。批量选项只设置用例图的默认值，清单中单项的 `page.usecaseBoundary` 优先。预检和正式出图使用同一设置。旧版服务不支持边界开关时，请核对能力目录和实际成图，无需反复提交计费渲染。
 
 ## 论文图型和页面选项
 
@@ -115,7 +139,7 @@ CLI 在提交前逐个预检，任一项有错误时不提交该批。服务执�
 - `POST /api/v1/usecase/views` 输入角色 DSL（最多 20,000 字符）。默认各角色仅声明显式业务目标，斜直线无箭头。用户明确提供关系时保留 `include` 和 `extend`。角色视图从直接关联用例出发，保留显式依赖，并补入以这些目标为基础且未由其他角色直接承担的扩展用例。每位有直接关联的参与者对应一个 `views[]` 项，`ucv --with-overview` 另存 `overview`。核对 `shared`、`orphans`、`layoutHint` 及未关联角色。
 - `POST /api/v1/er/views` 输入建表 SQL、实体清单或[分图块语法](sql-to-erd.md)。无属性总图支持最多 64 个实体。SQL 只用显式外键建联系，唯一外键对应至多一条子记录。仅由名称匹配的字段保留为属性，待核实项见 `conflicts`。响应含 `entities`、`relationships`、`partials`、`global`、`globalPages`、`globalFullPages` 和 `layoutHint`。多页时逐页核对关系与基数。通用 `chen-er` 参与语法和 `er/views` 块语法不可混用。
 
-E-R 和用例视图入口无需密钥。两者传 `{source,format,dpi}`，可选 `svgText`。各视图对象均有 `svg`，PNG 另有 `pngBase64`，VSDX 另有 `vsdxBase64` 和 `mime`。论文流程视图的 VSDX 也使用 `vsdxBase64`。
+E-R 和用例视图入口无需密钥。两者传 `{source,format,dpi}`，可选 `svgText`。用例视图另可传 `page.usecaseBoundary` 控制角色图与总览。各视图对象均有 `svg`，PNG 另有 `pngBase64`，VSDX 另有 `vsdxBase64` 和 `mime`。论文流程视图的 VSDX 也使用 `vsdxBase64`。
 
 ## 计费、留存与排错
 
