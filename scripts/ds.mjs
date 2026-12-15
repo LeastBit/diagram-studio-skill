@@ -117,12 +117,25 @@ function readStdin() {
   }
 }
 
-function pageFromArgs() {
+function pageFromArgs(kind = args.kind) {
   const page = {};
-  if (typeof args.orientation === "string") page.orientation = args.orientation;
+  if (args.orientation !== undefined) {
+    if (!["portrait","landscape"].includes(args.orientation)) die("--orientation 支持 portrait 或 landscape。");
+    page.orientation = args.orientation;
+  }
+  const layout = args["functional-layout"];
+  if (layout !== undefined) {
+    if (!["auto","tree","compact"].includes(layout)) die("--functional-layout 支持 auto、tree 或 compact。");
+    if (kind === "functional") page.functionalLayout = layout;
+    else if (cmd !== "batch") die("--functional-layout 只用于 functional 功能结构图。");
+  }
   if (typeof args.margin === "string") page.margin = Number(args.margin);
   if (typeof args.font === "string") page.fontFamily = args.font;
-  if (typeof args["font-size"] === "string") page.fontSize = Number(args["font-size"]);
+  if (args["font-size"] !== undefined) {
+    const size = Number(args["font-size"]);
+    if (!Number.isFinite(size) || size < 8 || size > 36) die("--font-size 请输入 8 至 36 的像素字号。");
+    page.fontSize = size;
+  }
   if (typeof args.theme === "string") page.theme = args.theme;
   if (typeof args.fit === "string") page.fit = args.fit;
   if (typeof args.caption === "string") page.caption = args.caption;
@@ -218,6 +231,8 @@ function exportFormat(allowJson = false) {
 async function cmdExport() {
   requireBase();
   if (!key) die("下载已保存的图稿需要在本机配置 DIAGRAM_STUDIO_API_KEY。");
+  if (args["functional-layout"] !== undefined || args["font-size"] !== undefined || args.orientation !== undefined)
+    die("export 提取已保存版本。布局、字号和方向请在编辑器调整并保存后再导出。");
   const id = args.id ?? args._[1];
   if (!validDiagramId(id)) die("请用 --id 指定图稿 ID，例如编辑链接 /editor/ 后的那一段。");
   const format = exportFormat(true);
@@ -284,7 +299,7 @@ async function cmdPaperFlow() {
   const parent = typeof args.outdir === "string" ? args.outdir : "out";
   const name = typeof args.file === "string" ? path.parse(args.file).name : "flowchart";
   const out = typeof args.out === "string" ? args.out : path.join(parent, name + "." + format);
-  const body = { source, page: pageFromArgs(), format };
+  const body = { source, page: pageFromArgs("flowchart"), format };
   const dpi = args.dpi === "600" ? 600 : 300;
   await precheck([{kind:"flowchart",source,page:body.page,dpi}]);
   preflight();
@@ -368,12 +383,21 @@ async function cmdBatch() {
   if (typeof args.manifest !== "string") die("缺少 --manifest <json>。");
   const manifest = JSON.parse(fs.readFileSync(args.manifest, "utf8"));
   const entries = Array.isArray(manifest) ? manifest : manifest.items;
-  const items = Array.isArray(entries) ? entries.map(item => ({
-    ...item,
-    dpi: item?.dpi ?? (args.dpi === "600" ? 600 : 300),
-  })) : entries;
-  if (!Array.isArray(items) || !items.length) die("manifest 需要是数组或 { items: [...] }。");
-  if (items.length > 10) die("单次 batch 最多 10 张，请拆成多次。");
+  if (!Array.isArray(entries) || !entries.length) die("manifest 需要是数组或 { items: [...] }。");
+  if (entries.length > 10) die("单次 batch 最多 10 张，请拆成多次。");
+  if (args["functional-layout"] !== undefined && !entries.some(item => item?.kind === "functional"))
+    die("--functional-layout 需要清单中至少有一张 functional 功能结构图。");
+  const items = entries.map((item, index) => {
+    if (!item || typeof item.kind !== "string") die(`#${index} 缺少图型 kind。`);
+    if (item.page !== undefined && (!item.page || typeof item.page !== "object" || Array.isArray(item.page)))
+      die(`#${index} 的 page 应为对象。`);
+    const defaults = pageFromArgs(item.kind);
+    return {
+      ...item,
+      page: defaults ? { ...defaults, ...item.page } : item.page,
+      dpi: item.dpi ?? (args.dpi === "600" ? 600 : 300),
+    };
+  });
 
   const format = exportFormat();
   await precheck(items);
@@ -507,7 +531,8 @@ const usage = `SE Diagram Studio CLI
   node ds.mjs syntax <kind>
   node ds.mjs prompt <kind> [--out prompt.txt]
   node ds.mjs render --kind <kind> --file <dsl> [--out a.svg] [--outline] [--format svg|png|vsdx] [--dpi 600]
-                     [--theme color] [--orientation landscape] [--margin 15] [--caption "图 1"]
+                     [--theme mono|color] [--orientation portrait|landscape] [--margin 15] [--font-size 16]
+                     [--functional-layout auto|tree|compact]  # 仅功能结构图，check 与 batch 同样支持
   node ds.mjs export --id <diagramId> [--out 文件名] [--format svg|vsdx|png|json] [--dpi 300|600]
   node ds.mjs paper  --file flow.dsl [--out flow.svg]       # 一张流程原图
   node ds.mjs check  --kind <kind> --file <dsl>  # 免积分预检

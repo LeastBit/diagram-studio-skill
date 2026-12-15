@@ -10,7 +10,7 @@
 | `GET /api/v1/capabilities` | 获取 `version`、`formats`、`batchFormats`、`endpoints` 和 `kinds` |
 | `POST /api/v1/validate` | 检查一张 DSL 的语法、模型和适用的成图规则，返回 JSON |
 
-图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
+v1.4.0 支持的目录包含 20 种图型。图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
 
 ```powershell
 node scripts/ds.mjs prompt usecase | Set-Clipboard
@@ -46,7 +46,8 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/validate" \
 
 | page 字段 | 取值与作用 |
 | --- | --- |
-| `format`、`orientation` | `A4`；`portrait` 或 `landscape`，省略方向时按内容自动选择 |
+| `format`、`orientation` | `A4`，`portrait` 或 `landscape`。功能图省略方向时按纵向测算，其他图型按内容选择 |
+| `functionalLayout` | 功能结构图专用，`auto` 先测树图自然宽度并与 A4 内宽比较，`tree` 为竖条树图，`compact` 为紧凑横排 |
 | `margin`、`fit` | 0–40 毫米；`page`、`width` 或 `content` |
 | `fontFamily`、`fontSize` | 默认 `SimSun, serif` 和 16 px，范围 8–36 px |
 | `caption`、`showPage` | 工程元数据和页面显示，论文紧凑导出由下游另排图注 |
@@ -61,6 +62,22 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/vsdx" \
 ```
 
 查看 `X-Diagram-Errors`、`X-Diagram-Warnings` 和 `X-Diagram-Review`。旧服务可能只返回错误数。成图前的标准检查与实际视觉验收均需完成。
+
+## 论文图型和页面选项
+
+研究插图最多 80 行有效步骤，每栏最多 120 个字符。可在第一行写 `title: 名称`，标题最多 150 个字符。研究插图的 `kind` 分别为 `algorithm`、`roadmap`、`experiment`、`screening`，与普通单图使用相同的预检和导出路径。具体 DSL 见[语法手册](dsl-syntax.md)。请求中请保留原始换行、并行分支、融合操作、处理条件和文献数量。检查数值前后能否衔接，不能仅凭 HTTP 成功就判为事实正确。
+
+CLI 单图 `render` 和 `check` 可传 `--functional-layout auto|tree|compact`、`--orientation portrait|landscape`、`--font-size 16`。对应的 API 字段分别为 `page.functionalLayout`、`page.orientation` 和 `page.fontSize`。例如
+
+```json
+{
+  "kind": "functional",
+  "source": "实验设备共享平台\n  借还验收\n    凭证校验\n    附件清点",
+  "page": {"orientation": "portrait", "margin": 20, "fontSize": 16, "functionalLayout": "auto"}
+}
+```
+
+批量命令的页面参数作为默认值，清单中单项的 `page` 字段优先。功能布局只应用于 `functional` 项。已保存版本的提取沿用保存时的排版。调整页面设置后应先保存，再按 ID 提取。
 
 ## 编辑链接与已保存版本
 

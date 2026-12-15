@@ -1,15 +1,16 @@
 ---
 name: diagram-studio
-description: 使用 SE Diagram Studio 从需求、源码或建表 SQL 生成论文插图和可编辑 Visio 绘图。适用于流程图、角色用例图、模块功能结构图、时序图、概念 E-R、数据库 ERD 及服务目录中的其他图型。读取图型规则并预检，通过本机 API Key 出图并交付编辑链接，按图稿 ID 重新导出用户保存的版本。
+description: 使用 SE Diagram Studio 从需求、源码或建表 SQL 生成论文插图和可编辑 Visio 绘图。适用于流程图、角色用例图、模块功能结构图、时序图、概念 E-R、数据库 ERD、算法原理图、技术路线图、实验设计图和文献筛选图等。读取图型规则并预检，通过本机 API Key 出图并交付编辑链接，按图稿 ID 重新导出用户保存的版本。
 metadata:
   agent_created: true
+  version: "1.4.0"
 ---
 
 # SE Diagram Studio
 
 本技能由外部 AI 在当前会话中执行。网页提供绘图工作室和编辑器，业务分析、选图、编写 DSL、解释校验结果与复查成图均由当前会话助手完成。输入 DSL 时只提交已核实的业务对象、条件和关系。
 
-按用户要回答的问题选择图型。每次新会话先读服务当前支持的图型、规则与示例，使用用户提供的业务材料填写。画图不需要用户逐步重复确认已授权的操作。
+按用户要回答的问题选择图型。v1.4.0 对应的服务目录包含 20 种图型。每次新会话先运行 `kinds` 获取所选服务当前能力，按返回的实际清单选图，再读取对应的规则和示例，使用用户提供的业务材料填写。画图不需要用户逐步重复确认已授权的操作。
 
 ## 先确认密钥与任务类型
 
@@ -28,7 +29,7 @@ node scripts/ds.mjs prompt functional
 node scripts/ds.mjs prompt chen-er --out chen-prompt.txt
 ```
 
-- `kinds` 从当前服务列出可选图型。已经知道目标时直接执行 `syntax <kind>`，读取对应的 `syntax`、`rules` 和 `example`。服务新增图型沿用这套流程，按返回的标识调用。
+- `kinds` 从当前服务列出可选图型。确定目标后执行 `syntax <kind>`，读取对应的 `syntax`、`rules` 和 `example`。服务新增图型沿用这套流程，按返回的标识调用。
 - `prompt <kind>` 输出适合复制到 AI 对话的提示词。把业务需求附在末尾。当前会话已给材料时，直接据此编写 DSL。示例只演示语法。旧版服务缺少 `prompt` 时，命令基于它的语法、规则与示例整理提示。
 - 图型查询、`check`、`er` 和 `ucv` 无需配置密钥。
 
@@ -95,9 +96,45 @@ Lab -> Return
 - `network` 按设备、所属区域和真实链路组织，端点、方向、网络分区和标注都需有证据。缺少的协议、端口和网段留作待核实。
 - 对象生命周期优先查 `state`，设备链路与网络分区查 `network`，跨组织事件、任务和网关查 `bpmn`。只有当前服务在 `kinds` 列出对应标识时才调用。不要把旧图型关键字直接移植到新图型。未列出时说明版本差异，保留用户原意。
 
+## 研究方法与实验插图
+
+按用户正在论证的内容选图。一张图只回答一个明确问题。以下四类支持首行可选的 `title: 名称`（最多 150 个字符），最多 80 行有效步骤，每栏最多 120 个字符。其余逐行使用“关键字 + 空格 + 正文”。竖线只分隔同一行内指定的栏目。输入没有材料依据时先核实，不把示例中的研究方法、组别或计数带入真实论文。
+
+| 图型 | 选型与写法 | 常见错误和修法 |
+| --- | --- | --- |
+| `algorithm` 算法原理图 | 用 `input`、`step`、`output` 表达输入、运算和结果。2–8 个并行处理写作 `parallel 分支一 \| 分支二`，下一行必须用 `fuse` 合并。 | 并行分支后直接写输出会漏掉融合方式。实际是互斥判断、审批或重试时改用流程图。 |
+| `roadmap` 技术路线图 | 至少两个阶段，每个阶段单独一行 `stage 阶段 \| 研究内容 \| 方法`，按研究发生顺序排列。 | 不把软件模块或算法层名充当研究阶段。每行三个栏目都要有依据。 |
+| `experiment` 实验设计图 | 先写 `sample` 共同样本，再逐行写 2–8 个组名互异的 `group 组名 \| 处理条件`，最后写 `measure` 共同测量指标。 | 不把尚未取得的结果当成处理条件。不同组比较前核对样本口径、实验条件和指标是否可比。 |
+| `screening` 文献筛选图 | 数量使用非负整数。每轮用 `screen 进入数量 阶段 \| 排除数量 原因`，最后用 `include 纳入数量 说明`。 | 逐轮核实进入量减排除量等于下一轮进入量，最后一轮余数等于纳入量。缺少筛选记录或排除量时询问原始记录，禁止补数配平。 |
+
+先用 `node scripts/ds.mjs syntax algorithm` 查看服务当前输入约定。一个完整的算法示例为
+
+```text
+title: 文档检索原理
+input 检索词与候选文档
+step 文本规范化
+parallel 关键词匹配 | 向量相似度计算
+fuse 按权重合并两路得分
+output 按得分排序的文档列表
+```
+
+对照同一研究主题，技术路线描述研究阶段和方法，实验设计比较各组的处理条件和评价指标，算法原理只画计算路径。文献筛选只在用户提供检索和筛选记录时使用。完整示例与反例见[语法手册](references/dsl-syntax.md)。
+
+## 功能结构图的 A4 布局
+
+- 默认使用 `--functional-layout auto`。服务根据实际标签、字号、模块跨度和 A4 页面内宽选布局。普通树状图能放下时保留上层横框和叶项竖条，过宽时将模块和职责改为紧凑横排并按可用宽度分行。保留模块和子模块的全部归属。
+- `--functional-layout tree` 指定树状竖条形式。适合叶项较短、同层功能数量有限，或用户明确指定的情况。`--functional-layout compact` 指定紧凑横排，适合长名称或列数较多的单根结构。横排可以有多行模块和嵌套子职责。
+- 用 `--orientation portrait` 或 `--orientation landscape` 指定纵向或横向。功能图默认纵向。A4 的可用宽度为页面宽度减去两侧页边距，`--margin 20` 表示每侧 20 毫米。纵向可用宽度为 170 毫米，横向为 257 毫米。字号用 `--font-size 16` 指定，单位为像素，允许 8–36。免积分检查与正式出图应使用相同参数。
+- 先按论文实际插入宽度检查字形与父子连接。图面紧凑仍须辨认每一列和每个分支。避免靠删叶项、合并无关模块或过度缩小文字来塞入版心。
+
+```bash
+node scripts/ds.mjs check --kind functional --file modules.dsl --functional-layout auto --orientation portrait --font-size 16
+node scripts/ds.mjs render --kind functional --file modules.dsl --functional-layout auto --orientation portrait --font-size 16 --out figures/modules.svg
+```
+
 ## 编写与校验
 
-1. 先列业务对象、角色、判断、联系和归属，再写 DSL。先声明后引用，英文别名唯一，显示名可用中文。输入只含 DSL 正文。术语和约束有歧义时先核对需求或源码，再向用户提出具体问题。
+1. 先列业务事实与输入依据，再写 DSL。需要别名的图型先声明后引用，英文别名唯一。研究插图按行声明，不自行添加别名或连线。输入只含 DSL 正文。术语和约束有歧义时先核对需求或源码，再向用户提出具体问题。
 2. 论文原图采用白底、黑线、宋体、二维图元。流程图主线沿图元中心轴上下直通，输入输出平行四边形也沿中心轴进出，横向回线落在斜边中点。判断框接顶点，方向用实心三角箭头。同向汇入同一目标时末段只画一个箭头。仅在条件结果、后续动作、副作用均相同时合并判断。图号、图注、分段括线和侧边说明留给正文排版。
 3. 在本地对照输入，逐一检查别名、缩进、重复声明、字段归属、条件与去向。再用 `check` 获取行号与问题。该命令调用 `POST /api/v1/validate`，免积分，不触发计费生成。`render`、`paper`、`batch` 和 `ucv` 已内置预检。批量发现错误时列出相应项序号并暂停整批。修复后再次预检，禁止删除角色、节点、关系或属性来消除告警。遇到旧服务兼容问题看[接口说明](references/api-reference.md)。
 4. 查看实际 SVG 和目标导出文件。逐项核对所有节点、每条关系的两个端点、判断语义、文字与线框、汇合箭头和屏幕外裁剪。预检零错误仍需视觉复验。参阅[构图与验收](references/figure-quality.md)。
@@ -105,7 +142,7 @@ Lab -> Return
 ```bash
 node scripts/ds.mjs check --kind flowchart --file flow.dsl
 node scripts/ds.mjs paper --file flow.dsl --out figures/flow.svg
-node scripts/ds.mjs render --kind functional --file modules.dsl --out figures/modules.vsdx
+node scripts/ds.mjs render --kind algorithm --file method.dsl --out figures/method.vsdx
 node scripts/ds.mjs render --kind sequence --file messages.dsl --format png --dpi 600 --out figures/messages.png
 node scripts/ds.mjs batch --manifest list.json --outdir figures
 node scripts/ds.mjs ucv --file roles.dsl --outdir figures/roles
@@ -135,6 +172,8 @@ node scripts/ds.mjs ucv --file roles.dsl --outdir figures/roles
 图稿及时存入交付目录，明确交付图数与复验情况，保留 DSL 和业务依据供复查。图内仅有业务图元及必要标注。用户要求只交付图片时，核对记录留在工作区。
 
 ### 在线编辑与再次导出
+
+单张研究插图由 `render` 按图型生成。预检、生成和实际检查应围绕同一研究问题。交付前按原文核对步骤、阶段、组别和数量，再核对生成文件中的图形、换行、符号及长标签。用户要求重新导出时，先取回已保存的版本，逐项核实用户改过的内容。需要更换图型、重新编排或改动业务事实时，先确认这是新的制图请求，避免把再次导出误作重新生成。
 
 1. 使用密钥生成的单图、论文流程和批量成功项，按图交付本地文件及 CLI 输出的可点击 Markdown 链接“打开编辑”。多图按文件名或批量序号对应，提示用户使用密钥所属账号登录。链接只是图稿地址，不含密钥或登录凭证。
 2. 命令只返回文件时，如实说明“文件已生成，服务未返回可用的编辑链接”。禁止猜测 ID、拼接未验证的外部链接、把同一链接套给其他图或为补链接而重复计费。免密 `er` 和 `ucv` 直接交付文件。

@@ -1,4 +1,4 @@
-# Diagram Studio Skill · v1.3.0
+# Diagram Studio Skill · v1.4.0
 
 > 外部 AI 读取这里的制图规则并编写 DSL。SE Diagram Studio 提供语法校验、确定性布局与文件导出，图稿支持 SVG、PNG 和 VSDX。
 
@@ -12,7 +12,7 @@
 
 | 能力 | 说明 |
 |---|---|
-| 16 种图型 | 流程图 / 用例图 / 功能结构图 / 时序图 / 类图 / 数据流图 / 架构图 / 构件图 / 概念 E-R / 数据库 ERD / 泳道图 / 活动图 / 部署图 / 状态图 / 网络拓扑图 / BPMN 协作图 |
+| 20 种图型 | 流程图 / 用例图 / 功能结构图 / 时序图 / 类图 / 数据流图 / 架构图 / 构件图 / 概念 E-R / 数据库 ERD / 泳道图 / 活动图 / 部署图 / 状态图 / 网络拓扑图 / BPMN 协作图 / 算法原理图 / 技术路线图 / 实验设计图 / 文献筛选图 |
 | 输出格式 | 可编辑 SVG、PNG（300 / 600 DPI）和可编辑的 Visio 绘图（.vsdx） |
 | 规范自检 | 响应头 `X-Diagram-Errors` 返回错误数。先用免积分的 `check` 检查并按行修订 |
 | 编辑与复用 | 凭 API Key 生成后按图交付“打开编辑”链接，保存后可按 ID 导出当前版本，无需重复渲染计费 |
@@ -27,7 +27,7 @@
 
 ### 方式一：下载压缩包（推荐）
 
-从 [Releases](https://github.com/LeastBit/diagram-studio-skill/releases/latest) 下载 `diagram-studio.zip`，解压到本地技能目录：
+从[网站下载技能包](https://47-251-74-254.sslip.io/downloads/diagram-studio.zip?v=1.4.0)，将 `diagram-studio.zip` 解压到本地技能目录。
 
 ```bash
 # macOS / Linux
@@ -50,7 +50,7 @@ git clone https://github.com/LeastBit/diagram-studio-skill.git \
 ~/.workbuddy/skills/diagram-studio/
 ├── SKILL.md
 ├── references/
-│   ├── dsl-syntax.md        # 16 种图型的 DSL 伪代码语法
+│   ├── dsl-syntax.md        # 20 种图型的 DSL 伪代码语法
 │   ├── sql-to-erd.md        # 脏 SQL → 规范 E-R 图：补全引擎看不见的关系
 │   └── api-reference.md     # 鉴权 / 计费 / 端点 / 错误码
 └── scripts/
@@ -73,7 +73,7 @@ git clone https://github.com/LeastBit/diagram-studio-skill.git \
 ```bash
 cd ~/.workbuddy/skills/diagram-studio
 
-# 列出 16 种图型
+# 列出 20 种图型
 node scripts/ds.mjs kinds
 
 # 查看某种图型的 DSL 语法
@@ -120,6 +120,38 @@ node scripts/ds.mjs export --id "$DIAGRAM_ID" --out updated.json
 
 ---
 
+## 研究插图
+
+使用 `kinds` 获取当前部署的能力清单，再用 `syntax <kind>` 确认输入约定。v1.4.0 增加四类研究插图。每张图可选一行 `title: 名称`，后续逐行描述。
+
+| 图型 | 表达内容 | 输入要点 |
+| --- | --- | --- |
+| `algorithm` | 算法从输入到输出的计算过程 | 写 `input`、`step`、`output`。有并行处理时用 `parallel` 和竖线分隔分支，下一行必须写 `fuse` |
+| `roadmap` | 各研究阶段的内容与方法 | 每行 `stage 阶段 \| 研究内容 \| 方法` |
+| `experiment` | 共同输入下的组间对照 | 用 `sample` 写共同输入，每行 `group 组名 \| 处理条件`，以 `measure` 写共同指标 |
+| `screening` | 文献检索、排除和最终纳入 | 每轮 `screen 进入量 阶段 \| 排除量 原因`，以 `include 最终数量 说明` 收尾 |
+
+文献筛选的每轮余数必须与下一轮进入数量或最终纳入量相等。遇到缺失或矛盾的数据，先查证原始记录。研究主题相同的多张图应各自回答计算方法、研究路线、组间比较或筛选依据，不能靠复制同一组节点凑齐图型。参阅[完整语法与示例](references/dsl-syntax.md)。
+
+```bash
+node scripts/ds.mjs syntax algorithm
+node scripts/ds.mjs check --kind algorithm --file method.dsl
+node scripts/ds.mjs render --kind algorithm --file method.dsl --out method.svg
+```
+
+单图交付前，应打开生成文件，核对输入数据、步骤或列对应、箭头、框线和文字。在线编辑后，使用同一账号凭图稿 ID 取回最新保存版本，逐项比对改动。重新提取保留已保存的页面设置。
+
+## 功能图的 A4 排布
+
+功能图按“系统、业务模块、模块内具体职责”逐级缩进。用例图说明角色目标，各自表达不同层次。默认 `--functional-layout auto` 先测树图自然宽度，再与 A4 可用内宽比较。能放下时保留树状竖条，过宽时单根结构改为模块与职责紧凑横排，按可用宽度分行。可显式指定 `tree` 或 `compact`。
+
+```bash
+node scripts/ds.mjs check --kind functional --file modules.dsl --orientation portrait --font-size 16 --functional-layout auto
+node scripts/ds.mjs render --kind functional --file modules.dsl --orientation portrait --font-size 16 --functional-layout auto --out modules.vsdx
+```
+
+`--orientation` 使用 `portrait`（纵向）或 `landscape`（横向），`--font-size` 使用 8–36 像素。默认每侧留白 20 毫米，A4 纵向可用内宽 170 毫米，横向为 257 毫米。批量渲染可以在每个功能图的 `page.functionalLayout` 指定布局，单项设置优先。
+
 ## 从现成 SQL 出 E-R 图
 
 建表语句中的显式外键与唯一约束是关系和基数的依据。仅凭字段名匹配得到的关系需要结合源码或业务资料核实，不能据此直接补画。
@@ -142,13 +174,11 @@ node scripts/ds.mjs er --file er/model.dsl --outdir figures/er
 | 类别 | 含义 | 处理 |
 |---|---|---|
 | T1 已声明 | 以实际外键和唯一性约束确定联系 | 复核可选性和基数 |
-| T2 可救 | 字段在，但命名让引擎认不出（`dept_id`、`uid`） | 改名或手写联系 |
-| **T3 结构缺失** | 业务上必然有联系，库里连字段都没有（审核人、发布者、回复人） | **只能靠读业务补** |
-| T4 不该画 | 字典、config、token、日志表 | 明确排除 |
+| T2 字段待核实 | 仅凭字段名找到可能的关联 | 保留属性并核实约束 |
+| T3 业务待核实 | 审核人、发布者或回复人的身份依据不足 | 根据源码或业务资料确认后再补概念联系 |
+| T4 建模范围 | config、dictionary、token 等 | 结合业务明确是否纳入 |
 
-实测一个真实的宠物领养毕设库（14 张表、0 条外键）：能画出 10 条联系，另找出 5 条高优先级问题——两张审核表都缺审核人字段、认领表里用了领养表的前缀、一个 `yonghu_id` 同时充当申请人和审核人。
-
-方法论、八种典型病症的前后对照、改库还是只画图的决策树见 [`references/sql-to-erd.md`](references/sql-to-erd.md)。
+确认字段、可选性与基数后再出图。参阅[SQL 核对与建模方法](references/sql-to-erd.md)。
 
 ---
 
@@ -192,7 +222,7 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
 
 ---
 
-## 16 种图型
+## 20 种图型
 
 | kind | 名称 | 规范依据 |
 |---|---|---|
@@ -212,6 +242,10 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
 | `state` | 对象状态图 | UML 状态机 |
 | `network` | 网络拓扑图 | 物理链路与逻辑流 |
 | `bpmn` | 跨参与方协作图 | BPMN 2.0.2 常用子集 |
+| `algorithm` | 算法原理图 | 计算步骤和融合操作 |
+| `roadmap` | 技术路线图 | 阶段、研究内容和方法 |
+| `experiment` | 实验设计图 | 样本、分组条件与指标 |
+| `screening` | 文献筛选图 | 筛选轮次与数量守恒 |
 
 每种图型的语句表、最小示例、完整示例与易错点见 [`references/dsl-syntax.md`](references/dsl-syntax.md)。
 
