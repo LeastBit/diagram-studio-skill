@@ -20,6 +20,9 @@ import fs from "node:fs";
 import path from "node:path";
 import dns from "node:dns/promises";
 
+// These kinds get data-specific guidance. Available kinds still come from the service.
+const STUDY_KINDS = new Set(["km", "forest", "agreement", "roc", "correlation"]);
+
 /**
  * 默认指向当前示例部署（sslip.io 的通配域名，A 记录随 IP 解析，无需注册）。
  * 换成自己的域名只需改这一行，或用 DIAGRAM_STUDIO_BASE / --base 覆盖——不要改各命令里的拼接。
@@ -202,14 +205,18 @@ async function cmdSyntax() {
   if (!item) die(`未知图型 ${kind}，可选：${data.kinds.map(k => k.kind).join(", ")}`);
   const rules = Array.isArray(item.rules) ? item.rules : [];
   const syntax = [item.syntax, ...rules, "语法示例", item.example].filter(Boolean).join("\n");
+  const dataNote = STUDY_KINDS.has(kind)
+    ? "缺数据时先列出具体缺口，不得复制示例或编造数值。仅向 API 发送已授权、已去标识且适合分享的研究输入。敏感数据请在浏览器本地制图和下载。"
+    : "";
   if (cmd === "syntax") {
-    console.log(`${item.kind} · ${item.name} · ${item.standard}\n${syntax}`);
+    console.log([`${item.kind} · ${item.name} · ${item.standard}`, dataNote, syntax].filter(Boolean).join("\n"));
     return;
   }
-  const prompt = item.prompt || [
+  const template = item.prompt || [
     `请根据以下语法生成${item.name}，仅输出 DSL，保留已核实的业务事实。`,
     syntax, "我的业务需求",
   ].join("\n");
+  const prompt = [dataNote, template].filter(Boolean).join("\n");
   if (typeof args.out === "string") {
     fs.mkdirSync(path.dirname(path.resolve(args.out)), {recursive:true});
     fs.writeFileSync(args.out, prompt + "\n", "utf8");
@@ -345,12 +352,14 @@ async function validateInput(input, prefix = "", checkOnly = false) {
     die(`${prefix}预检失败，HTTP ${response.status}。 ${data?.message || "请确认服务版本与地址。"}`);
   }
   const issues = Array.isArray(data.issues) ? data.issues : [];
-  if (checkOnly) {
+  if (checkOnly && STUDY_KINDS.has(input.kind)) {
+    console.log(`研究数据图 ${input.kind} · 错误 ${data.errors ?? (data.valid ? 0 : 1)} · 建议 ${data.warnings ?? 0}`);
+  } else if (checkOnly) {
     console.log(`节点 ${data.nodes ?? "—"} · 连线 ${data.edges ?? "—"} · 错误 ${data.errors ?? (data.valid ? 0 : 1)} · 建议 ${data.warnings ?? 0}`);
   }
   if (data.message) console.error(prefix + data.message);
   for (const issue of issues) {
-    if (issue.severity === "info" && !checkOnly) continue;
+    if (issue.severity === "info" && !checkOnly && issue.code !== "PLOT_METHOD") continue;
     const line = issue.line ? `第 ${issue.line} 行` : "";
     const path = Array.isArray(issue.path) ? issue.path.join(".") : "";
     const where = [line, path, issue.nodeId, issue.edgeId].filter(Boolean).join(" · ");
@@ -530,6 +539,8 @@ const usage = `SE Diagram Studio CLI
   node ds.mjs kinds
   node ds.mjs syntax <kind>
   node ds.mjs prompt <kind> [--out prompt.txt]
+  研究数据图可选 km、forest、agreement、roc、correlation，先用 kinds 核对服务版本。
+  check 和渲染都会提交输入。请仅使用获准分享的去标识数据，敏感资料在浏览器本地制图和下载。
   node ds.mjs render --kind <kind> --file <dsl> [--out a.svg] [--outline] [--format svg|png|vsdx] [--dpi 600]
                      [--theme mono|color] [--orientation portrait|landscape] [--margin 15] [--font-size 16]
                      [--functional-layout auto|tree|compact]  # 仅功能结构图，check 与 batch 同样支持

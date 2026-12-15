@@ -1,18 +1,18 @@
-# Diagram Studio Skill · v1.4.0
+# Diagram Studio Skill · v1.5.0
 
 > 外部 AI 读取这里的制图规则并编写 DSL。SE Diagram Studio 提供语法校验、确定性布局与文件导出，图稿支持 SVG、PNG 和 VSDX。
 
-将技能装入本地助手后，助手按当前服务的规则与示例编写 DSL，在出图前做免积分预检。用户可到[绘图工作室](https://47-251-74-254.sslip.io/studio)查看输入格式和编辑图稿。自然语言理解和业务事实核对由外部助手完成。
+将技能装入本地助手后，助手按当前服务的规则与示例编写 DSL，仅对允许提交给服务的数据进行免积分预检。用户可到[绘图工作室](https://47-251-74-254.sslip.io/studio)查看输入格式和编辑图稿。自然语言理解和业务事实核对由外部助手完成。
 
 ---
 
 ## 为什么需要它
 
-用例图按角色说明业务目标，功能结构图按模块细化实现职责。先运行免积分检查，修正报错，再出图并核对实际业务含义和文字间距。
+用例图按角色说明业务目标，功能结构图按模块细化实现职责。根据数据授权范围选择在浏览器本地制图或调用 API，出图后核对实际业务含义和文字间距。
 
 | 能力 | 说明 |
 |---|---|
-| 20 种图型 | 流程图 / 用例图 / 功能结构图 / 时序图 / 类图 / 数据流图 / 架构图 / 构件图 / 概念 E-R / 数据库 ERD / 泳道图 / 活动图 / 部署图 / 状态图 / 网络拓扑图 / BPMN 协作图 / 算法原理图 / 技术路线图 / 实验设计图 / 文献筛选图 |
+| 25 种图型 | 流程图 / 用例图 / 功能结构图 / 时序图 / 类图 / 数据流图 / 架构图 / 构件图 / 概念 E-R / 数据库 ERD / 泳道图 / 活动图 / 部署图 / 状态图 / 网络拓扑图 / BPMN 协作图 / 算法原理图 / 技术路线图 / 实验设计图 / 文献筛选图 / KM 曲线 / 森林图 / 一致性图 / ROC 曲线 / 相关矩阵 |
 | 输出格式 | 可编辑 SVG、PNG（300 / 600 DPI）和可编辑的 Visio 绘图（.vsdx） |
 | 规范自检 | 响应头 `X-Diagram-Errors` 返回错误数。先用免积分的 `check` 检查并按行修订 |
 | 编辑与复用 | 凭 API Key 生成后按图交付“打开编辑”链接，保存后可按 ID 导出当前版本，无需重复渲染计费 |
@@ -27,7 +27,7 @@
 
 ### 方式一：下载压缩包（推荐）
 
-从[网站下载技能包](https://47-251-74-254.sslip.io/downloads/diagram-studio.zip?v=1.4.0)，将 `diagram-studio.zip` 解压到本地技能目录。
+从[网站下载技能包](https://47-251-74-254.sslip.io/downloads/diagram-studio.zip?v=1.5.0)，将 `diagram-studio.zip` 解压到本地技能目录。
 
 ```bash
 # macOS / Linux
@@ -50,7 +50,9 @@ git clone https://github.com/LeastBit/diagram-studio-skill.git \
 ~/.workbuddy/skills/diagram-studio/
 ├── SKILL.md
 ├── references/
-│   ├── dsl-syntax.md        # 20 种图型的 DSL 伪代码语法
+│   ├── dsl-syntax.md        # 25 种图型的 DSL 伪代码语法
+│   ├── research-data.md     # 研究数据图的输入、算例和方法来源
+│   ├── figure-quality.md    # 逐图检查要点
 │   ├── sql-to-erd.md        # 脏 SQL → 规范 E-R 图：补全引擎看不见的关系
 │   └── api-reference.md     # 鉴权 / 计费 / 端点 / 错误码
 └── scripts/
@@ -68,12 +70,18 @@ git clone https://github.com/LeastBit/diagram-studio-skill.git \
 
 ---
 
+## 研究资料与隐私
+
+先确认数据能否发送给所选服务。优先用经授权的去标识汇总数据，勿向 API 提交身份信息、个人记录或敏感研究资料。绘图工作室可以在浏览器本地排版和下载，输入无需经过服务器。限制在本机处理的资料采用这种方式，不要在线保存或调用 API。
+
+`kinds`、`syntax`、`prompt` 查询图型和规则，不需要研究数据。主动保存和 API 制图会传输输入，免积分的 `check` 也会发送完整 DSL。工程文件和保存的图稿可能保留研究输入，交付前要核对内容与分享范围。
+
 ## 快速开始
 
 ```bash
 cd ~/.workbuddy/skills/diagram-studio
 
-# 列出 20 种图型
+# 列出 25 种图型
 node scripts/ds.mjs kinds
 
 # 查看某种图型的 DSL 语法
@@ -120,9 +128,31 @@ node scripts/ds.mjs export --id "$DIAGRAM_ID" --out updated.json
 
 ---
 
-## 研究插图
+## 研究数据图
 
-使用 `kinds` 获取当前部署的能力清单，再用 `syntax <kind>` 确认输入约定。v1.4.0 增加四类研究插图。每张图可选一行 `title: 名称`，后续逐行描述。
+v1.5.0 增加五种由数据决定坐标、区间或矩阵的研究图型。先查目录，再按问题选择图型。缺少原始观测或适用的汇总数据时，先列出所缺字段和口径。禁止复制演示数字、反推或虚构观测。以下命令中，`authorized.dsl` 指已获准提交的研究级汇总。
+
+```bash
+node scripts/ds.mjs kinds
+node scripts/ds.mjs syntax forest
+node scripts/ds.mjs prompt roc
+node scripts/ds.mjs check --kind forest --file authorized.dsl
+node scripts/ds.mjs render --kind forest --file authorized.dsl --out forest.svg
+```
+
+| kind | 研究问题 | 必要数据 |
+| --- | --- | --- |
+| `km` | 从共同起点到首次事件的时间有多长 | 分组、时间、事件或右删失，相同时点状态可以按数量汇总 |
+| `forest` | 不同研究的效应和区间如何比较 | 效应量口径、估计、区间、正权重。有明确合并结果才画菱形 |
+| `agreement` | 同一对象的两种测量结果相差多少 | 方法名、统一单位及至少两对读数，确认差值方向 |
+| `roc` | 模型如何区分正类和负类 | 每个样本的真实类别与对应模型分数，确认分数方向。仅凭 AUC 无法还原曲线 |
+| `correlation` | 多个变量间的相关性如何 | 变量名、Pearson 或 Spearman、完整系数矩阵或完整配对观测 |
+
+输入以 DSL 文本提供。参阅[研究数据图手册](references/research-data.md)中的分图型格式、模拟算例和原始文献。交付前核对实际的坐标、组别、单位、样本范围和关键统计量。不得为了避开曲线交点而更改数据。
+
+## 研究方法与设计插图
+
+使用 `kinds` 获取当前部署的能力清单，再用 `syntax <kind>` 确认输入约定。以下四类图表达研究过程与方案。每张图可选一行 `title: 名称`，后续逐行描述。
 
 | 图型 | 表达内容 | 输入要点 |
 | --- | --- | --- |
@@ -222,7 +252,7 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
 
 ---
 
-## 20 种图型
+## 25 种图型
 
 | kind | 名称 | 规范依据 |
 |---|---|---|
@@ -246,8 +276,13 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
 | `roadmap` | 技术路线图 | 阶段、研究内容和方法 |
 | `experiment` | 实验设计图 | 样本、分组条件与指标 |
 | `screening` | 文献筛选图 | 筛选轮次与数量守恒 |
+| `km` | Kaplan–Meier 曲线 | 生存概率、右删失与在险数 |
+| `forest` | 森林图 | 效应量、权重与置信区间 |
+| `agreement` | Bland–Altman 一致性图 | 配对均值、差值与一致性界限 |
+| `roc` | 经验 ROC 曲线 | 真阳性率、假阳性率与 AUC |
+| `correlation` | 相关矩阵 | Pearson 系数或 Spearman 秩相关 |
 
-每种图型的语句表、最小示例、完整示例与易错点见 [`references/dsl-syntax.md`](references/dsl-syntax.md)。
+语法与选型见[图型语法手册](references/dsl-syntax.md)，数据要求和方法依据详见[研究数据图手册](references/research-data.md)。
 
 ## 直接调 API
 

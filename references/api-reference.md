@@ -10,13 +10,15 @@
 | `GET /api/v1/capabilities` | 获取 `version`、`formats`、`batchFormats`、`endpoints` 和 `kinds` |
 | `POST /api/v1/validate` | 检查一张 DSL 的语法、模型和适用的成图规则，返回 JSON |
 
-v1.4.0 支持的目录包含 20 种图型。图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
+v1.5.0 支持的目录包含 25 种图型。图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
 
 ```powershell
 node scripts/ds.mjs prompt usecase | Set-Clipboard
 ```
 
-预检请求使用单图输入。单次最多 600 行、100,000 个字符。服务端按来源 IP 每分钟最多检查 60 次，网关还可能有独立限流。
+预检也会把输入发送到所选服务。不得将身份资料或敏感研究数据发送给 API。优先使用已去标识、可对外提供的汇总数据。限制在本机处理的资料用工作室的浏览器本地渲染、下载，跳过在线预检和主动保存。
+
+预检请求使用单图输入。单次最多 100,000 个字符。普通图预检上限为 600 行，五类研究数据图上限为 5,000 行有效数据。服务端按来源 IP 每分钟最多检查 60 次，网关还可能有独立限流。
 
 ```bash
 curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/validate" \
@@ -27,7 +29,7 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/validate" \
 - 检查 HTTP 状态和 JSON 两层。HTTP 200 也可能包含 `valid:false`。常规结果有 `status`（`clear`、`review`、`blocked`）、`errors`、`warnings` 和 `issues[]`。成功解析后另有节点数 `nodes`、连线数 `edges`。
 - 按 `issues[].line`、`nodeId`、`edgeId`、`code`、`message` 定位错误。语法错误可能仅有行号和说明。参数错误返回 400，超行数返回 413，过频返回 429。行号从 1 开始，批量项索引从 0 开始。
 - `check` 只用免积分接口。预检返回 404、405 或 501 时，该命令会说明旧版本不支持并以非零状态退出。`render`、`paper`、`batch` 和 `ucv` 碰到这些状态，会明确提示并继续使用原渲染接口，正常计费。出现其他网络错误或限流时停止提交，修复或稍后重试。缺少 `prompt` 的服务会使用返回的语法和示例拼出提示词。
-- `blocked` 时修订原始 DSL 后重试。`review` 时复核具体位置。`clear` 时仍需检查导出图的字形、关系和阅读顺序。对 600 行以上的大图，先按实际业务范围核对输入，避免为通过预检直接截断。
+- `blocked` 时修订原始 DSL 后重试。`review` 时复核具体位置。`clear` 时仍需检查导出图的字形、关系和阅读顺序。对超出当前服务行数上限的输入，先按实际研究口径核对能否汇总，禁止直接截断。
 
 ## 单图渲染
 
@@ -65,7 +67,9 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/vsdx" \
 
 ## 论文图型和页面选项
 
-研究插图最多 80 行有效步骤，每栏最多 120 个字符。可在第一行写 `title: 名称`，标题最多 150 个字符。研究插图的 `kind` 分别为 `algorithm`、`roadmap`、`experiment`、`screening`，与普通单图使用相同的预检和导出路径。具体 DSL 见[语法手册](dsl-syntax.md)。请求中请保留原始换行、并行分支、融合操作、处理条件和文献数量。检查数值前后能否衔接，不能仅凭 HTTP 成功就判为事实正确。
+研究方法和实验设计类的四种图最多 80 行有效步骤，每栏最多 120 个字符。可在第一行写 `title: 名称`，标题最多 150 个字符。这四类图的 `kind` 分别为 `algorithm`、`roadmap`、`experiment`、`screening`，与普通单图使用相同的预检和导出路径。具体 DSL 见[语法手册](dsl-syntax.md)。请求中请保留原始换行、并行分支、融合操作、处理条件和文献数量。检查数值前后能否衔接，不能仅凭 HTTP 成功就判为事实正确。
+
+另有五类研究数据图，`kind` 为 `km`、`forest`、`agreement`、`roc`、`correlation`。它们沿用单图请求的 `source` 字符串，具体可接受的数据列、类型和限制请查[研究数据图手册](research-data.md)。没有可用的观测或汇总数据时，先列明缺口。数值和实验对象不可臆造，拿不到完整输入时不要改用模拟值提交。在线预检、API 请求与主动保存都需要传输数据。检查返回的 `PLOT_METHOD` 方法说明和 `PLOT_REVIEW` 数据提示，出现 `PLOT_DATA` 时回查具体输入。批量响应模型、保存的图稿和 JSON 工程可能包含 `metadata.plotSource` 原始研究输入。不要把含敏感信息的工程或日志直接转发给他人。
 
 CLI 单图 `render` 和 `check` 可传 `--functional-layout auto|tree|compact`、`--orientation portrait|landscape`、`--font-size 16`。对应的 API 字段分别为 `page.functionalLayout`、`page.orientation` 和 `page.fontSize`。例如
 
