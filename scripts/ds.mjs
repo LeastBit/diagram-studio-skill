@@ -5,14 +5,14 @@
  *   node ds.mjs kinds                                  列出当前图型
  *   node ds.mjs syntax <kind>                          打印该图型的 DSL 语法与示例
  *   node ds.mjs render --kind flowchart --file a.dsl --out a.svg
+ *   node ds.mjs export --id <diagramId> --out updated.vsdx  下载已保存的图稿
  *   node ds.mjs paper  --file flow.dsl [--out flow.svg] [--format svg|png|vsdx]       # 一张流程原图
  *   node ds.mjs check  --kind flowchart --file a.dsl   只做规范校验，不落地文件
  *   node ds.mjs batch  --manifest list.json --outdir out
  *   node ds.mjs er     --file schema.sql --outdir er
  *   node ds.mjs ucv    --file usecase.dsl --outdir out/usecase   按角色拆成多张用例图（每角色 1 张）
  *
- * 通用参数：--base https://你的服务地址 / --key sk-xxx
- * 也可用环境变量 DIAGRAM_STUDIO_BASE / DIAGRAM_STUDIO_API_KEY。
+ * 用 DIAGRAM_STUDIO_API_KEY 配置密钥。仅向所选服务发送请求。
  *
  * 自建服务可用 --base 或 DIAGRAM_STUDIO_BASE 指定地址。
  */
@@ -45,7 +45,7 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0];
 if (typeof args.base === "string") base = args.base.replace(/\/+$/, "");
-const key = typeof args.key === "string" ? args.key : KEY;
+const key = (typeof args.key === "string" ? args.key : KEY).trim();
 
 function die(message) {
   throw new Error(message);
@@ -71,7 +71,27 @@ function authHeaders() {
 /** 需要鉴权的命令先做一次提示：缺 Key 时服务端会 401，提前说明比让用户猜要好。 */
 function preflight() {
   if (key) return;
-  console.error("提示：未检测到 DIAGRAM_STUDIO_API_KEY。请先 export DIAGRAM_STUDIO_API_KEY='sk-...'（或在命令后加 --key sk-...）。");
+  console.error("提示：未配置 DIAGRAM_STUDIO_API_KEY。正式出图需要在本机设置此环境变量，免费预检仍可使用。");
+}
+
+// A saved drawing ID must be a single path segment. Never print a server-
+// supplied absolute URL, query string, fragment or mismatched drawing ID.
+function validDiagramId(id) {
+  return typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && id !== "new";
+}
+
+function reportEditLink(response, item, prefix = "") {
+  if (!key) return;
+  const id = item ? item.diagramId : response.headers.get("x-diagram-id");
+  const editPath = item ? item.editPath : response.headers.get("x-diagram-edit-path");
+  const service = new URL(base);
+  if (validDiagramId(id) && editPath === "/editor/" + id &&
+      ["http:", "https:"].includes(service.protocol) &&
+      new URL(response.url).origin === service.origin) {
+    console.log(`  ${prefix}[打开编辑](${service.origin}${editPath})`);
+  } else {
+    console.log(`  ${prefix}文件已生成，服务未返回可用的编辑链接。`);
+  }
 }
 
 function readSource() {
@@ -117,9 +137,13 @@ function pageFromArgs() {
  * 浏览器与 resvg 都能正确跳过 BOM，加了不影响任何下游。
  */
 function writeSvg(file, svg) {
-  if(!args.outline && cmd!=="batch" && !svg.includes('data-visio-editable="1"'))die("服务未返回可编辑文字 SVG，请检查服务版本。");
+  if (typeof svg !== "string" || !/<svg[\s>]/i.test(svg)) die("服务未返回 SVG 图稿。");
+  if (!args.outline && cmd !== "batch" && !svg.includes('data-visio-editable="1"')) {
+    if (args.editable) die("服务未返回可编辑文字 SVG，请检查服务版本。");
+    console.error("服务未标明文字可编辑性，请核对导出的 SVG。");
+  }
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  fs.writeFileSync(file, `\uFEFF${svg}`);
+  fs.writeFileSync(file, `\uFEFF${svg.replace(/^\uFEFF/, "")}`);
 }
 
 async function postJson(url, body) {
@@ -128,7 +152,9 @@ async function postJson(url, body) {
   body=Array.isArray(body.items)
     ? {...body,items:body.items.map(item=>({...item,svgText:args.outline||args.editable?mode:item.svgText??mode}))}
     : {...body,svgText:mode};
-  const response = await fetch(url, { method: "POST", headers: authHeaders(), body: JSON.stringify(body) });
+  const anonymous = cmd === "er" || cmd === "ucv" || cmd === "usecase";
+  const headers = anonymous ? { "Content-Type": "application/json" } : authHeaders();
+  const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   return response;
 }
 
@@ -178,13 +204,42 @@ async function cmdSyntax() {
   } else console.log(prompt);
 }
 
-function exportFormat() {
+function exportFormat(allowJson = false) {
   const extension = typeof args.out === "string" ? path.extname(args.out).slice(1).toLowerCase() : "";
   const known = ["svg", "png", "vsdx"];
+  if (allowJson) known.push("json");
   const format = args.format ?? (known.includes(extension) ? extension : "svg");
-  if (!known.includes(format)) die("--format 支持 svg、png、vsdx。");
+  if (!known.includes(format)) die("--format 支持 " + known.join("、") + "。");
   if (known.includes(extension) && extension !== format) die("--out 的扩展名与 --format 不一致。");
   return format;
+}
+
+/** Re-export the current saved version without re-running a billable render. */
+async function cmdExport() {
+  requireBase();
+  if (!key) die("下载已保存的图稿需要在本机配置 DIAGRAM_STUDIO_API_KEY。");
+  const id = args.id ?? args._[1];
+  if (!validDiagramId(id)) die("请用 --id 指定图稿 ID，例如编辑链接 /editor/ 后的那一段。");
+  const format = exportFormat(true);
+  if (args.dpi !== undefined && !["300","600"].includes(args.dpi)) die("--dpi 支持 300 或 600。");
+  if (args.outline) die("重新提取按已保存的图稿导出，请去掉 --outline。");
+  const endpoint = `${base}/api/v1/diagrams/${id}/export?format=${format}&dpi=${args.dpi ?? 300}`;
+  const response = await fetch(endpoint, { headers: authHeaders(), redirect: "error" });
+  if (!response.ok) die(await describeError(response));
+  const expectedTypes = { svg: "image/svg+xml", png: "image/png", vsdx: "application/vnd.ms-visio.drawing", json: "application/json" };
+  const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (mime !== expectedTypes[format]) die("导出结果的格式不符，请确认图稿 ID 和服务版本。");
+  const out = typeof args.out === "string" ? args.out : path.join("out", id + "." + format);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (format === "svg") writeSvg(out, bytes.toString("utf8"));
+  else {
+    if (format === "json") JSON.parse(bytes.toString("utf8"));
+    if (format === "png" && !bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) die("服务未返回 PNG 图稿。");
+    if (format === "vsdx" && !bytes.subarray(0, 4).equals(Buffer.from("504b0304", "hex"))) die("服务未返回 Visio 图稿。");
+    fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+    fs.writeFileSync(out, bytes);
+  }
+  console.log(`✓ 已下载保存版本 ${id} → ${out}`);
 }
 
 async function cmdRender() {
@@ -218,6 +273,7 @@ async function cmdRender() {
 
   const issues = response.headers.get("x-diagram-errors") ?? "0";
   console.log(`✓ ${kind} → ${out}  ${(buffer.length / 1024).toFixed(1)}KB`);
+  reportEditLink(response);
   console.log(`  规范错误数：${issues}${issues === "0" ? "（请核对成图）" : "（建议跑 node ds.mjs check 看具体条目）"}`);
 }
 
@@ -236,12 +292,14 @@ async function cmdPaperFlow() {
     ? await postJson(`${base}/api/v1/render/png`, { ...body, kind: "flowchart", dpi })
     : await postJson(`${base}/api/v1/flowchart/views`, body);
   if (!response.ok) die(await describeError(response));
+  let saved;
   if (format === "png") {
     if (Number(response.headers.get("x-diagram-errors") ?? 0)) die("流程存在规范错误，请检查输入后重新生成。");
     fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
     fs.writeFileSync(out, Buffer.from(await response.arrayBuffer()));
   } else {
-    const { figures, issues } = await response.json();
+    saved = await response.json();
+    const { figures, issues } = saved;
     if (figures?.length !== 1 || !figures[0].svg) die("服务未返回一张完整流程图，请核对版本。");
     for (const issue of issues ?? []) console.error(`${issue.code} · ${issue.message}`);
     if (issues?.some(i => i.severity === "error")) die("请修正流程后再交付。");
@@ -252,6 +310,7 @@ async function cmdPaperFlow() {
     } else writeSvg(out, figures[0].svg);
   }
   console.log(`✓ ${out}`);
+  reportEditLink(response, saved?.diagramId || saved?.editPath ? saved : undefined);
 }
 
 /** Validation never calls the billable batch endpoint, even when a server predates validation. */
@@ -333,6 +392,7 @@ async function cmdBatch() {
     else fs.writeFileSync(name, Buffer.from(item.base64, "base64"));
     const errors = (item.issues ?? []).filter((entry) => entry.severity === "error").length;
     console.log(`  ✓ #${item.index} ${item.kind} → ${name}（规范错误 ${errors}）`);
+    reportEditLink(response, item, `#${item.index} `);
     saved += 1;
   }
   console.log(`共 ${data.count} 张，成功 ${data.succeeded} 张，已保存 ${saved} 个文件到 ${outdir}/`);
@@ -448,6 +508,7 @@ const usage = `SE Diagram Studio CLI
   node ds.mjs prompt <kind> [--out prompt.txt]
   node ds.mjs render --kind <kind> --file <dsl> [--out a.svg] [--outline] [--format svg|png|vsdx] [--dpi 600]
                      [--theme color] [--orientation landscape] [--margin 15] [--caption "图 1"]
+  node ds.mjs export --id <diagramId> [--out 文件名] [--format svg|vsdx|png|json] [--dpi 300|600]
   node ds.mjs paper  --file flow.dsl [--out flow.svg]       # 一张流程原图
   node ds.mjs check  --kind <kind> --file <dsl>  # 免积分预检
   node ds.mjs batch  --manifest list.json [--outdir out] [--format svg|png|vsdx]
@@ -463,6 +524,7 @@ try {
   else if (cmd === "syntax" || cmd === "prompt") await cmdSyntax();
   else if (cmd === "paper") await cmdPaperFlow();
   else if (cmd === "render") await cmdRender();
+  else if (cmd === "export") await cmdExport();
   else if (cmd === "check") await cmdCheck();
   else if (cmd === "batch") await cmdBatch();
   else if (cmd === "er") await cmdEr();

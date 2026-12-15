@@ -33,6 +33,8 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/validate" \
 
 以下请求以 JSON 发送，生产环境传 `Authorization: Bearer <API Key>`。密钥由用户在 `/dashboard/keys` 创建，推荐通过 `DIAGRAM_STUDIO_API_KEY` 传递。密钥仅在创建时完整显示一次。
 
+外部助手在用户的操作环境中读取已配置的密钥。不要把 API Key 写进聊天、示例、文件名、页面地址或日志。规则与语法从 `/api/v1/capabilities` 的当前图型条目读取，DSL 的编写和复验由外部助手完成。
+
 | POST 路径 | 成功响应 |
 | --- | --- |
 | `/api/v1/render/svg` | SVG 文本，`image/svg+xml` |
@@ -59,6 +61,26 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/vsdx" \
 ```
 
 查看 `X-Diagram-Errors`、`X-Diagram-Warnings` 和 `X-Diagram-Review`。旧服务可能只返回错误数。成图前的标准检查与实际视觉验收均需完成。
+
+## 编辑链接与已保存版本
+
+- 单图成功响应保留原文件内容，另可返回 `X-Diagram-Id` 和 `X-Diagram-Edit-Path`。批量响应取每个成功项自己的 `results[i].diagramId` 和 `results[i].editPath`。论文流程视图取顶层 `diagramId` 与 `editPath`。
+- 生成后仅在密钥鉴权、本次响应与配置的服务同源、ID 合法、相对路径严格等于 `/editor/<id>` 时，以服务的协议、主机及端口加上该路径构成“打开编辑”链接。一个 ID 只含 1–128 个英文字母、数字、下划线或连字符，保留路径 `new` 不作为图稿 ID。拒绝绝对地址、双斜线、查询串、片段、额外路径段和不匹配的 ID。无可用链接仍交付本地文件。
+- 编辑链接由密钥所属账号登录后使用。用户点击保存后，用对应账号的密钥请求 `GET /api/v1/diagrams/<id>/export?format=svg&dpi=300`。此请求提取已保存版本，不重复计费。禁止因导出失败而自动改调付费渲染。
+
+| `format` | 导出内容 | Content-Type |
+| --- | --- | --- |
+| `svg` | 可编辑文字 SVG | `image/svg+xml` |
+| `vsdx` | Visio 绘图 | `application/vnd.ms-visio.drawing` |
+| `png` | 位图，`dpi` 可选 300 或 600 | `image/png` |
+| `json` | 图稿工程 | `application/json` |
+
+将 `DIAGRAM_ID` 设置为实际的图稿 ID 后执行。
+
+```bash
+node scripts/ds.mjs export --id "$DIAGRAM_ID" --out updated.svg
+node scripts/ds.mjs export --id "$DIAGRAM_ID" --format png --dpi 600 --out updated.png
+```
 
 ## 批量渲染
 

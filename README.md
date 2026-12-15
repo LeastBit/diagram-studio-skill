@@ -1,8 +1,8 @@
-# Diagram Studio Skill
+# Diagram Studio Skill · v1.3.0
 
 > 外部 AI 读取这里的制图规则并编写 DSL。SE Diagram Studio 提供语法校验、确定性布局与文件导出，图稿支持 SVG、PNG 和 VSDX。
 
-这是一个 **Agent Skill**（技能包），不是独立软件。装进本地技能目录后，AI 会按包内的 DSL 语法书写伪代码，调用远端 API 出图。
+将技能装入本地助手后，助手按当前服务的规则与示例编写 DSL，在出图前做免积分预检。用户可到[绘图工作室](https://47-251-74-254.sslip.io/studio)查看输入格式和编辑图稿。自然语言理解和业务事实核对由外部助手完成。
 
 ---
 
@@ -15,6 +15,7 @@
 | 16 种图型 | 流程图 / 用例图 / 功能结构图 / 时序图 / 类图 / 数据流图 / 架构图 / 构件图 / 概念 E-R / 数据库 ERD / 泳道图 / 活动图 / 部署图 / 状态图 / 网络拓扑图 / BPMN 协作图 |
 | 输出格式 | 可编辑 SVG、PNG（300 / 600 DPI）和可编辑的 Visio 绘图（.vsdx） |
 | 规范自检 | 响应头 `X-Diagram-Errors` 返回错误数。先用免积分的 `check` 检查并按行修订 |
+| 编辑与复用 | 凭 API Key 生成后按图交付“打开编辑”链接，保存后可按 ID 导出当前版本，无需重复渲染计费 |
 | 批量渲染 | 单次请求最多 10 张，预检有错误时先修订输入 |
 | **SQL 体检** | 本地分析建表脚本，找出引擎推断不到的业务联系（审核人、发布者、多对多中介表），生成概念 E-R DSL 骨架 |
 | **用例图按角色拆图** | 用例图的**默认**出图方式：一段用例 DSL → 每个参与者一张独立用例图（张数 = 角色数），加 `--with-overview` 再附 1 张全角色总览；公共用例自动带出，孤立用例单独提示 |
@@ -61,15 +62,9 @@ git clone https://github.com/LeastBit/diagram-studio-skill.git \
 
 ## 配置 API Key
 
-技能**不内置任何密钥**，需要你自行提供。先配置服务地址，再在网页控制台（`<Base URL>/dashboard/keys`）创建 API Key：
+登录[密钥管理](https://47-251-74-254.sslip.io/dashboard/keys)并创建 API Key，在本机环境变量或助手的安全凭据设置中配置 `DIAGRAM_STUDIO_API_KEY`。密钥仅供当前服务鉴权，请勿贴入会话、写入图稿、编辑链接或提交到代码库。命令 `node scripts/ds.mjs doctor` 可检查配置状态。
 
-```bash
-export DIAGRAM_STUDIO_API_KEY="sk-你的密钥"
-```
-
-也可以临时通过 `--key` 传入，或直接告诉 AI「用这个 Key：sk-...」。
-
-> 密钥只用于当次请求，不会被写入技能文件、日志或版本库。
+自建服务可通过 `DIAGRAM_STUDIO_BASE` 或 `--base` 指定地址。默认绘图工作室路径为 `/studio`，API 文档位于 `/api-docs`。
 
 ---
 
@@ -106,13 +101,28 @@ node scripts/ds.mjs check --kind flowchart --file fc.dsl
 node scripts/ds.mjs ucv --file uc.dsl --outdir figures/usecase --with-overview
 ```
 
-`check` 走批量接口的 JSON 模式，返回每条违规的 `code`、`message` 与 `rule`，便于模型自行修正后重试。
+命令 `check` 使用免积分的 `POST /api/v1/validate` 检查语法与模型。外部助手应先查 `syntax` 或 `prompt`，再按行号、错误码和提示修正输入。成图后仍需逐项核对图形、业务含义和文字间距。
+
+### 打开编辑并按 ID 重新导出
+
+1. 使用密钥执行 `render`、`paper` 或 `batch`。服务有保存记录时，CLI 会按图输出可点击的“打开编辑”链接。批量输出保留各项序号。外部助手应把每份文件连同它的链接交给用户。
+2. 在浏览器中使用同一账号打开链接，微调文字、图形或位置并点击保存。链接指向 `/editor/<id>`，最后一段是图稿 ID。它不授予其他账号访问权。
+3. 在本机将 `DIAGRAM_ID` 设为真实的图稿 ID，使用该账号的密钥提取最新保存版本。下列命令都会调用 `GET /api/v1/diagrams/<id>/export`，不扣新的生成积分。
+
+```bash
+node scripts/ds.mjs export --id "$DIAGRAM_ID" --out updated.svg
+node scripts/ds.mjs export --id "$DIAGRAM_ID" --out updated.vsdx
+node scripts/ds.mjs export --id "$DIAGRAM_ID" --format png --dpi 600 --out updated.png
+node scripts/ds.mjs export --id "$DIAGRAM_ID" --out updated.json
+```
+
+旧服务未返回可用链接时，CLI 仍交付已生成文件。免密的 `er` 和 `ucv` 直接提供文件。如需每个角色的编辑链接，应先准备各角色独立的 DSL，使用 `render --kind usecase` 或 `batch` 生成。遇到图稿过期、账号不匹配或服务未支持提取时，先核查工作室中的记录。
 
 ---
 
 ## 从现成 SQL 出 E-R 图
 
-真实毕设库多半是从代码生成器导出的：**没有一条外键、字段名靠拼接**。直接丢给渲染接口，出来的 E-R 图会少一半联系——因为引擎只认两件事：显式 `FOREIGN KEY`，和 `xxx_id` 能对上表名的字段。
+建表语句中的显式外键与唯一约束是关系和基数的依据。仅凭字段名匹配得到的关系需要结合源码或业务资料核实，不能据此直接补画。
 
 先做本地体检（不联网、不消耗积分）：
 
@@ -144,9 +154,7 @@ node scripts/ds.mjs er --file er/model.dsl --outdir figures/er
 
 ## 用例图按角色拆图（默认）
 
-一张用例图塞四五个角色，是论文里最常见的「看不清」来源：参与者挤在边界两侧互相压住，
-关联线从别的用例椭圆上横穿过去，`«include»` 标签叠成一团。UML 并不要求把系统画在一张图上，
-**按角色拆成一组视图反而是更规范的表达**，所以用例图默认就走这条路径。
+以每位参与者能完成的业务目标为主，采用无箭头的斜直线关联。只有资料明确要求包含或扩展关系时才使用 `include`、`extend`。模块功能由功能结构图分别说明。
 
 ```bash
 # 照常写一张完整的用例 DSL
@@ -156,7 +164,6 @@ node scripts/ds.mjs ucv --file uc.dsl --outdir figures/usecase
 ```bash
 # 等价 HTTP 调用
 curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/usecase/views" \
-  -H "Authorization: Bearer $DIAGRAM_STUDIO_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"source": "…同一段 usecase DSL…", "format": "svg"}'
 ```
@@ -229,7 +236,7 @@ curl -X POST "$DIAGRAM_STUDIO_BASE/api/v1/render/svg" \
 
 ## 相关链接
 
-- 在线平台 / API 文档 / 论文示例：均为 `<Base URL>`、`<Base URL>/api-docs`、`<Base URL>/examples`
+- [绘图工作室](https://47-251-74-254.sslip.io/studio) · [API 文档](https://47-251-74-254.sslip.io/api-docs) · [论文示例](https://47-251-74-254.sslip.io/examples)
 - 服务自检：`node scripts/ds.mjs doctor`
 
 ---
