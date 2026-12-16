@@ -10,7 +10,7 @@
 | `GET /api/v1/capabilities` | 获取 `version`、`formats`、`batchFormats`、`endpoints` 和 `kinds` |
 | `POST /api/v1/validate` | 检查一张 DSL 的语法、模型和适用的成图规则，返回 JSON |
 
-v1.5.1 支持的目录包含 25 种图型。图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
+v1.5.2 支持的目录包含 25 种图型。图型以服务当前返回的 `kinds[].kind` 为准。每个条目提供名称、标准、`syntax`、`rules`、`example` 和 `prompt`。用 `node scripts/ds.mjs prompt usecase` 获取可复制的整段提示词，随后补充真实材料。使用 PowerShell 时可以直接复制到剪贴板。
 
 ```powershell
 node scripts/ds.mjs prompt usecase | Set-Clipboard
@@ -140,6 +140,12 @@ CLI 在提交前逐个预检，任一项有错误时不提交该批。服务执�
 - `POST /api/v1/er/views` 输入建表 SQL、实体清单或[分图块语法](sql-to-erd.md)。无属性总图支持最多 64 个实体。SQL 只用显式外键建联系，唯一外键对应至多一条子记录。仅由名称匹配的字段保留为属性，待核实项见 `conflicts`。响应含 `entities`、`relationships`、`partials`、`global`、`globalPages`、`globalFullPages` 和 `layoutHint`。多页时逐页核对关系与基数。通用 `chen-er` 参与语法和 `er/views` 块语法不可混用。
 
 E-R 和用例视图入口无需密钥。两者传 `{source,format,dpi}`，可选 `svgText`。用例视图另可传 `page.usecaseBoundary` 控制角色图与总览。各视图对象均有 `svg`，PNG 另有 `pngBase64`，VSDX 另有 `vsdxBase64` 和 `mime`。论文流程视图的 VSDX 也使用 `vsdxBase64`。
+
+### 无属性总图复核
+
+- `POST /api/v1/er/views` 的 `overviewReview` 描述服务收到的总图。单图候选须同时满足 `single === true`、`pages === 1`、`panels === 0`、`references === 0` 且 `isolated` 是空数组。将 `entities` 和 `relationships` 的数量及实际清单与输入依据逐项核对。
+- 明确要求完整总图时，用 `node scripts/ds.mjs er --file model.dsl --outdir figures/overview --single-overview`。该选项只在 CLI 本地检查响应，不给服务额外传参数。通过后只写 `globalPages[0]` 一份无属性总图。复核信息缺失、分区、重复引用、孤立项、端点异常或物理词误作联系名时以非零状态退出，写入前停止。已有文件不自动清除，用新目录避免把旧文件当本轮结果。
+- 未启用该开关时仍按兼容模式输出全套视图。不要把 `global` 别名看成多页结果的合并图。含属性页和分图不计入无属性总览页数。对 `chen-er` 的预检、单图及批量输出，检查 `ER_PARTITIONED`、`ER_REFERENCE`、`ER_ISOLATED_ENTITY` 与 `PHYSICAL_TERM_IN_CONCEPT`。服务允许渲染时，复核提示仍需处理。
 
 ## 计费、留存与排错
 

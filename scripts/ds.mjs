@@ -212,7 +212,7 @@ async function cmdSyntax() {
   if (!item) die(`未知图型 ${kind}，可选：${data.kinds.map(k => k.kind).join(", ")}`);
   const rules = Array.isArray(item.rules) ? item.rules : [];
   const syntax = [item.syntax, ...rules, "语法示例", item.example].filter(Boolean).join("\n");
-  const dataNote = STUDY_KINDS.has(kind)
+  const dataNote = kind === "chen-er" ? "正文总图默认完整单图。不要预先分组、删边、用主键或编号命名联系。核实关联实体、各参与端、孤立项与基数后再绘制。" : kind === "flowchart" ? "按用户要求和已核实的业务事实组织流程，正常路径置于主轴，其他分支只保留有依据的处理结果。勿为模板或篇幅凑节点、截断流程或虚构异常。" : STUDY_KINDS.has(kind)
     ? "缺数据时先列出具体缺口，不得复制示例或编造数值。仅向 API 发送已授权、已去标识且适合分享的研究输入。敏感数据请在浏览器本地制图和下载。"
     : "";
   if (cmd === "syntax") {
@@ -342,6 +342,75 @@ async function cmdPaperFlow() {
   reportEditLink(response, saved?.diagramId || saved?.editPath ? saved : undefined);
 }
 
+// A single file can contain multiple disconnected panels or repeated references.
+// Stay compatible with old servers unless the caller explicitly requires one overview.
+const overviewCodes = new Set(["ER_PARTITIONED", "ER_REFERENCE", "ER_ISOLATED_ENTITY", "PHYSICAL_TERM_IN_CONCEPT"]);
+const physicalRelation = text => /主键|外键|编号|字段|(?:^|[_\s])(?:id|pk|fk)(?:$|[_\s])|[一-龥]ID$/i.test(String(text ?? "").trim()) ||
+  /[a-z](?:Id|ID)$/.test(String(text ?? "").trim());
+
+function relationReview(issues, names, prefix = "") {
+  const flags = new Set(issues.filter(i => overviewCodes.has(i.code)).map(i => i.code));
+  if (names.some(physicalRelation)) flags.add("PHYSICAL_TERM_IN_CONCEPT");
+  if (!flags.size) return false;
+  console.error(prefix + "概念 E-R 图待复核（" + [...flags].join("、") + "）。请核对分区、重复引用、孤立实体及联系用语。请勿据此认定为完整单图。");
+  return true;
+}
+
+function reviewOverview(data) {
+  const pages = Array.isArray(data.globalPages) ? data.globalPages : [];
+  const review = data.overviewReview;
+  const model = pages[0]?.model;
+  const issues = pages.flatMap(p => p?.issues ?? []);
+  const relations = data.relationships ?? [];
+  const entities = data.entities ?? [];
+  const physical = relationReview(issues, relations.map(r => r.label));
+  const notes = new Set();
+  if (pages.length !== 1) notes.add("无属性总图页数 " + pages.length);
+  if (pages.some(p => p.model?.metadata?.chenPanels?.length || p.model?.metadata?.chenReferences?.length ||
+      p.model?.edges?.some(e => e.sourceView || e.targetView) || /__chen_(?:panel|ref)_|关系视图\s*\d+\s*\//.test(p.svg ?? "")))
+    notes.add("总图含分区或重复实体引用");
+  if (physical || issues.some(i => i.severity === "error")) notes.add("服务诊断或联系名称需复核");
+  if (!review) {
+    notes.add("服务未提供 overviewReview，请核对服务版本");
+  } else {
+    const isolated = review.isolated;
+    if (review.single !== true || review.pages !== 1 || review.panels !== 0 || review.references !== 0)
+      notes.add("未满足单页、零分区、零重复引用");
+    if (!Array.isArray(isolated) || isolated.length)
+      notes.add("孤立实体 " + (Array.isArray(isolated) ? isolated.join("、") : "状态未知"));
+    if ((Array.isArray(review.entities) ? review.entities.length : review.entities) !== entities.length ||
+        (Array.isArray(review.relationships) ? review.relationships.length : review.relationships) !== relations.length)
+      notes.add("实体或联系数量与视图清单不符");
+  }
+  if (pages.length === 1) {
+    const nodes = model?.nodes ?? [];
+    const edges = model?.edges ?? [];
+    const nodeIds = new Set(nodes.map(n => n.id));
+    const entityIds = new Set(entities.map(e => e.id));
+    const relationIds = new Set(relations.map(r => r.id));
+    const partOf = new Map();
+    for (const edge of edges) {
+      const [entity, relation, card] = entityIds.has(edge.source)
+        ? [edge.source, edge.target, edge.sourceCardinality]
+        : [edge.target, edge.source, edge.targetCardinality];
+      if (!entityIds.has(entity) || !relationIds.has(relation) || !card) notes.add("参与端或基数缺失");
+      for (const id of [entity, relation]) partOf.set(id, (partOf.get(id) ?? 0) + 1);
+    }
+    if (!entities.length || !pages[0].svg || pages[0].attributeCount !== 0 ||
+        nodes.length !== entities.length + relations.length || nodeIds.size !== nodes.length ||
+        nodes.some(n => n.hidden || !(n.type === "entity" || n.type === "weak-entity" ? entityIds : relationIds).has(n.id)) ||
+        entities.some(e => !nodeIds.has(e.id) || (entities.length > 1 && !partOf.has(e.id))) ||
+        relations.some(r => !nodeIds.has(r.id) || partOf.get(r.id) !== 2))
+      notes.add("总图缺少可核对的实体或联系、存在孤立项或混入属性");
+  }
+  if (notes.size) {
+    const message = [...notes].join("，") + "。不能将当前输出标为已核准的单张完整总图。";
+    if (args["single-overview"]) die(message + "未写入本轮文件。");
+    console.error("待复核：" + message);
+  }
+  return pages[0];
+}
+
 /** Validation never calls the billable batch endpoint, even when a server predates validation. */
 async function validateInput(input, prefix = "", checkOnly = false) {
   const response = await fetch(`${base}/api/v1/validate`, {
@@ -359,6 +428,10 @@ async function validateInput(input, prefix = "", checkOnly = false) {
     die(`${prefix}预检失败，HTTP ${response.status}。 ${data?.message || "请确认服务版本与地址。"}`);
   }
   const issues = Array.isArray(data.issues) ? data.issues : [];
+  if (input.kind === "chen-er") {
+    const names = [...String(input.source ?? "").matchAll(/^\s*(?:identifying\s+)?relationship\s+(.+?)\s+as\s+/gim)].map(m => m[1]);
+    relationReview(issues, names, prefix);
+  }
   if (checkOnly && STUDY_KINDS.has(input.kind)) {
     console.log(`研究数据图 ${input.kind} · 错误 ${data.errors ?? (data.valid ? 0 : 1)} · 建议 ${data.warnings ?? 0}`);
   } else if (checkOnly) {
@@ -366,7 +439,7 @@ async function validateInput(input, prefix = "", checkOnly = false) {
   }
   if (data.message) console.error(prefix + data.message);
   for (const issue of issues) {
-    if (issue.severity === "info" && !checkOnly && issue.code !== "PLOT_METHOD") continue;
+    if (issue.severity === "info" && !checkOnly && issue.code !== "PLOT_METHOD" && !overviewCodes.has(issue.code)) continue;
     const line = issue.line ? `第 ${issue.line} 行` : "";
     const path = Array.isArray(issue.path) ? issue.path.join(".") : "";
     const where = [line, path, issue.nodeId, issue.edgeId].filter(Boolean).join(" · ");
@@ -454,6 +527,7 @@ async function cmdEr() {
   if (!response.ok) die(await describeError(response));
   const data = await response.json();
 
+  const overview = reviewOverview(data);
   const outdir = typeof args.outdir === "string" ? args.outdir : "out/er";
   fs.mkdirSync(outdir, { recursive: true });
   const write = (view, name) => {
@@ -465,6 +539,12 @@ async function cmdEr() {
   };
   console.log(`实体 ${data.entities.length} · 联系 ${data.relationships.length} · 集成提示 ${data.conflicts.length}`);
   const safe = (value) => String(value ?? "").replace(/[\\/:*?"<>|：]/g, "-").slice(0, 60);
+  if (args["single-overview"]) {
+    for (const item of data.conflicts) console.warn("  · " + (typeof item === "string" ? item : item.message ?? JSON.stringify(item)));
+    write(overview, "总ER-不含属性");
+    console.log("已检查单图结构。交付前请逐项对照原始表、外键、业务联系和成图。");
+    return;
+  }
   data.partials.forEach((view, index) => write(view, `${String(index + 1).padStart(2, "0")}-分ER-${safe(view.title || view.id)}`));
   write(data.global, "总ER-不含属性");
   if ((data.globalPages?.length ?? 0) > 1) {
@@ -562,7 +642,8 @@ const usage = `SE Diagram Studio CLI
   node ds.mjs paper  --file flow.dsl [--out flow.svg]       # 一张流程原图
   node ds.mjs check  --kind <kind> --file <dsl>  # 免积分预检
   node ds.mjs batch  --manifest list.json [--outdir out] [--format svg|png|vsdx]
-  node ds.mjs er     --file schema.sql [--outdir out/er] [--format svg|png|vsdx]
+  node ds.mjs er     --file schema.sql [--outdir out/er] [--format svg|png|vsdx] [--single-overview]
+                     # 仅要一张完整无属性总图时启用。结构或联系名称需复核时停止写入。
   node ds.mjs ucv    (--file usecase.dsl | --source <dsl>) [--outdir out/usecase] [--format svg|png|vsdx] [--with-overview]
                      [--usecase-boundary on|off]
                      # 每位参与者 1 张。--with-overview 另存总览。
@@ -572,6 +653,8 @@ const usage = `SE Diagram Studio CLI
   环境变量：DIAGRAM_STUDIO_BASE（当前 ${base || "未配置"}）· DIAGRAM_STUDIO_API_KEY`;
 
 try {
+  if (args["single-overview"] !== undefined && (cmd !== "er" || args["single-overview"] !== true))
+    die("--single-overview 是 er 命令的无值开关。");
   if (args["usecase-boundary"] !== undefined && !["check","render","batch","ucv","usecase"].includes(cmd))
     die("--usecase-boundary 仅用于用例图的 check、render、batch 和 ucv。已保存的图稿请先调整并保存后再导出。");
   if (cmd === "doctor") await cmdDoctor();

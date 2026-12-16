@@ -1,6 +1,6 @@
 # DSL 伪代码语法手册
 
-v1.5.1 的目标目录包含 25 种图型。先使用 `node scripts/ds.mjs kinds` 确认当前服务的图型，再用 `syntax <kind>` 或 `prompt <kind>` 查看实时输入规则。以下是常用语法举例。先声明后引用。
+v1.5.2 的目标目录包含 25 种图型。先使用 `node scripts/ds.mjs kinds` 确认当前服务的图型，再用 `syntax <kind>` 或 `prompt <kind>` 查看实时输入规则。以下是常用语法举例。先声明后引用。
 
 ---
 
@@ -689,7 +689,7 @@ include 28 最终纳入文献
 
 | 代码 | 级别 | 含义 | 怎么改 |
 | --- | --- | --- | --- |
-| `DECISION_BRANCHES` | error | 判断节点只有 1 条出口 | 补第二个分支 `D -> X: 否` |
+| `DECISION_BRANCHES` | error | 判断节点只有 1 条出口 | 核实业务条件和实际去向。没有另一种结果时改用处理框 |
 | `MIXED_DECISION` | warning | 同一判断混用了是、否和独立条件 | 拆开独立问题；同一分类问题保留全部互斥出口 |
 | `DECISION_YES` / `DECISION_NO` | warning | 判断框缺「是/否」标注 | 两条出线分别写 `: 是`、`: 否` |
 | `MISSING_GUARD` | warning | 判断出口没有条件文字 | 同上，给出条件 |
@@ -703,6 +703,9 @@ include 28 最终纳入文献
 | `INVALID_USECASE_RELATION` | error | include/extend 连的不是两个用例 | 按原意核对两端和方向 |
 | `ACTOR_TO_ACTOR` | error | 参与者之间用了关联线 | 改用泛化或在中间加用例 |
 | `REALIZATION_TARGET` | warning | 实现关系箭头没指向接口 | 把接口写到左边：`Api <|.. Impl` |
+| `ER_PARTITIONED` / `ER_REFERENCE` | 需复核 | 分区或重复实体引用 | 核对总图页数、分区及参与端，禁止拼图冒充连续总图 |
+| `ER_ISOLATED_ENTITY` | 需复核 | 实体没有参与边 | 回查关联实体、真实外键和查询证据，禁止猜边 |
+| `PHYSICAL_TERM_IN_CONCEPT` | 需复核 | 概念图混入物理术语 | 将主键、编号等字段名改为有依据的业务动作，原字段保留在分图或 ERD |
 | `LARGE_DIAGRAM` | warning | 节点 > 34 或连线 > 40 | 核对尺寸与完整性，论文流程保留连续原图 |
 | `EMPTY_LABEL` | warning | 有节点名称为空 | 补显示文字 |
 | `FLOW_UNREACHABLE` | error | 步骤从入口不可达 | 核实入口和遗漏的前置路径 |

@@ -1,4 +1,4 @@
-# Diagram Studio Skill · v1.5.1
+# Diagram Studio Skill · v1.5.2
 
 > 外部 AI 读取这里的制图规则并编写 DSL。SE Diagram Studio 提供语法校验、确定性布局与文件导出，图稿支持 SVG、PNG 和 VSDX。
 
@@ -27,7 +27,7 @@
 
 ### 方式一：下载压缩包（推荐）
 
-从[网站下载技能包](https://47-251-74-254.sslip.io/downloads/diagram-studio.zip?v=1.5.1)，将 `diagram-studio.zip` 解压到本地技能目录。
+从[网站下载技能包](https://47-251-74-254.sslip.io/downloads/diagram-studio.zip?v=1.5.2)，将 `diagram-studio.zip` 解压到本地技能目录。
 
 ```bash
 # macOS / Linux
@@ -211,6 +211,16 @@ node scripts/ds.mjs er --file er/model.dsl --outdir figures/er
 确认字段、可选性与基数后再出图。参阅[SQL 核对与建模方法](references/sql-to-erd.md)。
 
 ---
+
+## 完整总图与跨系统复核
+
+论文总 E-R 图默认保持一个连续视图。若宿主模板给出固定实体分组、节点数或图数，先核对是否来自当前用户的明确要求。保留用户指定范围与实际业务事实。无法满足时报告缺口，不通过删边、拆图或改写 SVG 基数位置消除问题。
+
+```bash
+node scripts/ds.mjs er --file model.dsl --single-overview --outdir figures/overview
+```
+
+`--single-overview` 只用于 `er`。通过服务的单图结构检查后，只导出一份无属性总图。遇到分区、重复引用、孤立项、联系误用物理术语等问题时停止写入，旧服务缺少复核信息时也会提示。未指定时仍保留常规分图、总图与含属性页。单图结构通过后，仍需按 DDL、原始资料和实际成图核对每个实体及联系。[验收说明](references/sql-to-erd.md)
 
 ## 用例图按角色拆图（默认）
 
